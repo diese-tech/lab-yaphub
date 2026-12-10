@@ -12,6 +12,7 @@ from services.permissions import (
     is_locked,
     lock_temp_channel,
     revoke_member_overwrites,
+    room_base_overwrites,
     unhide_temp_channel,
     unlock_temp_channel,
 )
@@ -174,6 +175,20 @@ async def _respond(interaction: discord.Interaction, message: str) -> None:
     await interaction.response.send_message(message, ephemeral=True)
 
 
+async def _room_base(bot, channel: discord.VoiceChannel) -> dict:
+    """Category + lobby overwrites for this room, so unlock/unhide restore
+    lobby-granted role access instead of dropping it (see room_base_overwrites)."""
+    lobby = None
+    record = await bot.storage.get_active_temp_channel(channel.id)
+    if record is not None:
+        profile = await bot.storage.get_profile(str(record["profile_id"]))
+        if profile is not None and profile["join_channel_id"]:
+            lobby = channel.guild.get_channel(int(profile["join_channel_id"]))
+            if not isinstance(lobby, discord.VoiceChannel):
+                lobby = None
+    return room_base_overwrites(channel.category, lobby)
+
+
 async def apply_lock(bot, interaction: discord.Interaction, channel: discord.VoiceChannel) -> None:
     await _defer(interaction)
 
@@ -202,6 +217,7 @@ async def apply_unlock(bot, interaction: discord.Interaction, channel: discord.V
 
     await unlock_temp_channel(
         channel,
+        base=await _room_base(bot, channel),
         reason=f"YapHub unlock by user {interaction.user.id}",
         preserve=await permitted_members(bot, channel.guild, channel.id),
     )
@@ -241,6 +257,7 @@ async def apply_unhide(bot, interaction: discord.Interaction, channel: discord.V
 
     await unhide_temp_channel(
         channel,
+        base=await _room_base(bot, channel),
         reason=f"YapHub unhide by user {interaction.user.id}",
         preserve=await permitted_members(bot, channel.guild, channel.id),
     )
