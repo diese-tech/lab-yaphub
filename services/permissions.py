@@ -87,6 +87,26 @@ def _granted(permissions, attribute: str) -> bool:
     return getattr(permissions, attribute, True) is not False
 
 
+def room_base_overwrites(
+    category: discord.CategoryChannel | None,
+    lobby_channel: discord.VoiceChannel | None,
+) -> dict:
+    """The overwrites a new temp room should start from: the category's,
+    with the join-to-yap lobby's own overwrites layered on top per target.
+
+    A room created in a category only inherits the *category*, so any grant
+    an admin put directly on the lobby (e.g. an Org Advisor role allowed to
+    connect in a division category that denies @everyone) silently vanished
+    from every room. Layering the lobby on top makes the lobby the place to
+    tune what each new room allows. A lobby synced to its category adds
+    nothing, so those servers see no change.
+    """
+    base = dict(category.overwrites) if category is not None else {}
+    if lobby_channel is not None:
+        base.update(lobby_channel.overwrites)
+    return base
+
+
 def require_manage_channels(interaction: discord.Interaction) -> bool:
     return bool(
         interaction.guild
@@ -176,6 +196,7 @@ async def _lift_default_restriction(
     attr: str,
     reason: str,
     preserve: tuple[discord.Member, ...] = (),
+    base: dict | None = None,
 ) -> None:
     # Permitted members hold standing allows that are theirs until they are
     # unpermitted or the room closes; clearing them here would let one
@@ -189,7 +210,8 @@ async def _lift_default_restriction(
 
     await _clear_overwrite_attr(channel, channel.guild.default_role, attr, reason)
 
-    category = channel.category
+    if base is None:
+        base = room_base_overwrites(channel.category, None)
     for target, overwrite in list(channel.overwrites.items()):
         if isinstance(target, discord.Member) and getattr(overwrite, attr) is True:
             if target.id in preserved_ids:
@@ -200,14 +222,10 @@ async def _lift_default_restriction(
             and target != channel.guild.default_role
             and getattr(overwrite, attr) is False
         ):
-            # Restore the category's value for this role (the category is the
-            # permission source of truth); a role the category genuinely denies
-            # stays denied.
-            desired = (
-                getattr(category.overwrites_for(target), attr)
-                if category is not None
-                else None
-            )
+            # Restore the room's base value for this role (category + lobby,
+            # see room_base_overwrites); a role the base genuinely denies stays
+            # denied.
+            desired = getattr(base.get(target, discord.PermissionOverwrite()), attr)
             if desired is not False:
                 setattr(overwrite, attr, desired)
                 if overwrite.is_empty():
@@ -255,8 +273,9 @@ async def unlock_temp_channel(
     channel: discord.VoiceChannel,
     reason: str,
     preserve: tuple[discord.Member, ...] = (),
+    base: dict | None = None,
 ) -> None:
-    await _lift_default_restriction(channel, "connect", reason, preserve=preserve)
+    await _lift_default_restriction(channel, "connect", reason, preserve=preserve, base=base)
 
 
 async def hide_temp_channel(
@@ -302,8 +321,9 @@ async def unhide_temp_channel(
     channel: discord.VoiceChannel,
     reason: str,
     preserve: tuple[discord.Member, ...] = (),
+    base: dict | None = None,
 ) -> None:
-    await _lift_default_restriction(channel, "view_channel", reason, preserve=preserve)
+    await _lift_default_restriction(channel, "view_channel", reason, preserve=preserve, base=base)
 
 
 def is_locked(channel: discord.VoiceChannel) -> bool:

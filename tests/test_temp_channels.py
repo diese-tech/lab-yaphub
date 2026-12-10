@@ -13,7 +13,13 @@ import pytest
 from config import RECONCILE_MIN_ROOM_AGE_SECONDS
 from services.temp_channels import create_temp_room, reconcile_active_temp_channels
 from storage import Storage
-from tests.conftest import make_guild, make_member, make_message, make_voice_channel
+from tests.conftest import (
+    make_category,
+    make_guild,
+    make_member,
+    make_message,
+    make_voice_channel,
+)
 
 
 def _iso_seconds_ago(seconds: float) -> str:
@@ -367,3 +373,81 @@ async def test_create_temp_room_aborts_when_existing_room_cannot_be_confirmed_go
     guild.create_voice_channel.assert_not_called()
     storage.delete_active_temp_channel.assert_not_called()
     assert bot.active_temp_channel_ids == {500}
+
+
+# --- lobby overwrites carry into new rooms --------------------------------
+
+
+def _creation_bot(guild):
+    storage = types.SimpleNamespace(
+        get_active_temp_channel_by_owner=AsyncMock(return_value=None),
+        get_guild_config=AsyncMock(return_value=None),
+        create_active_temp_channel=AsyncMock(),
+        delete_active_temp_channel=AsyncMock(),
+        set_panel_message_id=AsyncMock(),
+    )
+    return types.SimpleNamespace(
+        storage=storage,
+        active_temp_channel_ids=set(),
+        user_creation_locks={},
+        get_guild=Mock(return_value=guild),
+        fetch_channel=AsyncMock(return_value=None),
+    )
+
+
+_PROFILE = {
+    "id": "profile-1",
+    "target_category_id": None,
+    "default_user_limit": None,
+    "temp_name_template": None,
+}
+
+
+async def _create_with_lobby(lobby_overwrites, *, create_side_effect=None):
+    guild = make_guild(1)
+    member = make_member(7, guild)
+    category = make_category(50, guild)
+    category.overwrites[guild.default_role] = discord.PermissionOverwrite(connect=False)
+    lobby = make_voice_channel(100, guild, category=category)
+    lobby.overwrites = dict(category.overwrites) | lobby_overwrites
+    guild.create_voice_channel = AsyncMock(
+        side_effect=create_side_effect, return_value=make_voice_channel(200, guild)
+    )
+    with patch("services.temp_channels.send_room_panel", new=AsyncMock()):
+        await create_temp_room(_creation_bot(guild), member, lobby, _PROFILE)
+    return guild
+
+
+async def test_new_room_inherits_lobby_role_grants():
+    advisor_role = Mock(spec=discord.Role)
+    guild = await _create_with_lobby({advisor_role: discord.PermissionOverwrite(connect=True)})
+
+    overwrites = guild.create_voice_channel.await_args.kwargs["overwrites"]
+    assert overwrites[advisor_role].connect is True
+    assert overwrites[guild.default_role].connect is False
+
+
+async def test_synced_lobby_sends_no_explicit_overwrites():
+    guild = await _create_with_lobby({})
+
+    assert "overwrites" not in guild.create_voice_channel.await_args.kwargs
+
+
+async def test_rejected_lobby_overwrites_fall_back_to_category():
+    advisor_role = Mock(spec=discord.Role)
+    created = make_voice_channel(200, make_guild(1))
+    calls = []
+
+    async def _create(**kwargs):
+        calls.append(kwargs)
+        if "overwrites" in kwargs:
+            raise discord.Forbidden(Mock(status=403, reason="Forbidden"), "Missing Permissions")
+        return created
+
+    await _create_with_lobby(
+        {advisor_role: discord.PermissionOverwrite(priority_speaker=True)},
+        create_side_effect=_create,
+    )
+
+    assert len(calls) == 2
+    assert "overwrites" not in calls[1]

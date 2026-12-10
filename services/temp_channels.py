@@ -17,6 +17,7 @@ from services.permissions import (
     is_locked,
     missing_room_permissions,
     revoke_member_overwrites,
+    room_base_overwrites,
 )
 from services.room_actions import clear_rename_history, permitted_members
 from services.telemetry import (
@@ -490,6 +491,12 @@ async def _create_temp_room_locked(
     if default_limit:
         create_kwargs["user_limit"] = max(0, min(99, int(default_limit)))
 
+    # Only send explicit overwrites when the lobby adds something beyond the
+    # category; otherwise let Discord's normal category inheritance apply.
+    base = room_base_overwrites(category, lobby_channel)
+    if base != (dict(category.overwrites) if category is not None else {}):
+        create_kwargs["overwrites"] = base
+
     gate = getattr(bot, "room_create_backoff", None)
     if gate is None:
         gate = bot.room_create_backoff = CreateBackoff()
@@ -510,7 +517,28 @@ async def _create_temp_room_locked(
             raise
         await record_room_create_failed(bot)
         return
-    except (discord.Forbidden, discord.HTTPException):
+    except discord.Forbidden:
+        if "overwrites" not in create_kwargs:
+            await record_room_create_failed(bot)
+            raise
+        # Discord refuses overwrites granting permissions the bot itself
+        # lacks. A room with only category permissions beats no room at all.
+        logger.warning(
+            "temp_room lobby_overwrites_rejected guild=%s lobby=%s falling_back=category",
+            guild.id, lobby_channel.id,
+        )
+        create_kwargs.pop("overwrites")
+        try:
+            temp_channel = await creator(
+                name=build_temp_channel_name(member, profile, prefix),
+                category=category,
+                reason=f"YapHub temp VC for user {member.id}",
+                **create_kwargs,
+            )
+        except (discord.Forbidden, discord.HTTPException):
+            await record_room_create_failed(bot)
+            raise
+    except discord.HTTPException:
         # Deliberately re-raised, not swallowed here: the caller in bot.py
         # already catches broadly around create_temp_room and logs
         # voice_state create_failed, and every other exception this

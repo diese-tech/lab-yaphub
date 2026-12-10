@@ -19,6 +19,7 @@ from services.permissions import (
     is_locked,
     lock_temp_channel,
     missing_room_permissions,
+    room_base_overwrites,
     unhide_temp_channel,
     unlock_temp_channel,
 )
@@ -256,10 +257,8 @@ async def test_unhide_preserves_the_bots_own_allow(guild):
 async def test_unhide_restores_role_denies_from_the_category(guild):
     role = Mock(spec=discord.Role)
     role.id = 42
-    category = Mock(spec=discord.CategoryChannel)
-    category.overwrites_for = Mock(
-        return_value=discord.PermissionOverwrite(view_channel=True)
-    )
+    category = make_category(9, guild)
+    category.overwrites[role] = discord.PermissionOverwrite(view_channel=True)
     channel, _ = _recording_channel(guild, category=category)
     channel.overwrites[role] = discord.PermissionOverwrite(view_channel=False)
     channel.overwrites[guild.default_role] = discord.PermissionOverwrite(
@@ -269,6 +268,38 @@ async def test_unhide_restores_role_denies_from_the_category(guild):
     await unhide_temp_channel(channel, reason="test")
 
     assert channel.overwrites[role].view_channel is True
+
+
+async def test_room_base_layers_lobby_over_category(guild):
+    member_role = Mock(spec=discord.Role)
+    advisor_role = Mock(spec=discord.Role)
+    category = make_category(9, guild)
+    category.overwrites[guild.default_role] = discord.PermissionOverwrite(connect=False)
+    category.overwrites[member_role] = discord.PermissionOverwrite(connect=True)
+    lobby = make_voice_channel(100, guild, category=category)
+    lobby.overwrites[advisor_role] = discord.PermissionOverwrite(connect=True)
+
+    base = room_base_overwrites(category, lobby)
+
+    assert base[guild.default_role].connect is False
+    assert base[member_role].connect is True
+    assert base[advisor_role].connect is True
+
+
+async def test_lock_then_unlock_restores_lobby_granted_role(guild):
+    # An Org Advisor role granted only on the lobby must get its connect allow
+    # back after a lock/unlock cycle, not be cleared to the category's None.
+    advisor_role = Mock(spec=discord.Role)
+    category = make_category(9, guild)
+    channel, _ = _recording_channel(guild, category=category)
+    channel.overwrites[advisor_role] = discord.PermissionOverwrite(connect=True)
+    base = {advisor_role: discord.PermissionOverwrite(connect=True)}
+
+    await lock_temp_channel(channel, reason="test")
+    assert channel.overwrites[advisor_role].connect is False
+
+    await unlock_temp_channel(channel, reason="test", base=base)
+    assert channel.overwrites[advisor_role].connect is True
 
 
 async def test_hide_then_unhide_round_trips_to_an_unrestricted_channel(guild):
