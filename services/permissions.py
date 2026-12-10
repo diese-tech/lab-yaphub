@@ -190,6 +190,17 @@ async def _restrict_default_allow_members(
         setattr(member_overwrite, attr, True)
         await channel.set_permissions(member, overwrite=member_overwrite, reason=reason)
 
+    # Member allows copied from the lobby (room_base_overwrites) beat the
+    # @everyone deny just like role allows do. Anyone not let in above loses
+    # theirs while the room is restricted; unlock/unhide restores it from base.
+    for target, overwrite in list(channel.overwrites.items()):
+        if (
+            isinstance(target, discord.Member)
+            and target.id not in seen_ids
+            and getattr(overwrite, attr) is True
+        ):
+            await _clear_overwrite_attr(channel, target, attr, reason)
+
 
 async def _lift_default_restriction(
     channel: discord.VoiceChannel,
@@ -214,7 +225,7 @@ async def _lift_default_restriction(
         base = room_base_overwrites(channel.category, None)
     for target, overwrite in list(channel.overwrites.items()):
         if isinstance(target, discord.Member) and getattr(overwrite, attr) is True:
-            if target.id in preserved_ids:
+            if target.id in preserved_ids or getattr(base.get(target), attr, None) is True:
                 continue
             await _clear_overwrite_attr(channel, target, attr, reason)
         elif (
@@ -232,6 +243,15 @@ async def _lift_default_restriction(
                     await channel.set_permissions(target, overwrite=None, reason=reason)
                 else:
                     await channel.set_permissions(target, overwrite=overwrite, reason=reason)
+
+    # Give back lobby-granted member allows that lock/hide cleared. A member
+    # whose room overwrite is now False is blocked, so theirs stays off.
+    for target, base_overwrite in base.items():
+        if isinstance(target, discord.Member) and getattr(base_overwrite, attr) is True:
+            overwrite = channel.overwrites_for(target)
+            if getattr(overwrite, attr) is None:
+                setattr(overwrite, attr, True)
+                await channel.set_permissions(target, overwrite=overwrite, reason=reason)
 
 
 async def revoke_member_overwrites(

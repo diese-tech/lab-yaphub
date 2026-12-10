@@ -302,6 +302,37 @@ async def test_lock_then_unlock_restores_lobby_granted_role(guild):
     assert channel.overwrites[advisor_role].connect is True
 
 
+async def test_lock_clears_lobby_member_grant_and_unlock_restores_it(guild):
+    # A member granted connect by name on the lobby must not walk into a
+    # locked room they aren't in, and must get the grant back on unlock.
+    owner = make_member(1, guild)
+    granted = make_member(5, guild)
+    channel, _ = _recording_channel(guild, members=[owner])
+    channel.overwrites[granted] = discord.PermissionOverwrite(connect=True)
+    base = {granted: discord.PermissionOverwrite(connect=True)}
+
+    await lock_temp_channel(channel, reason="test", owner=owner)
+    assert granted not in channel.overwrites
+    assert channel.overwrites[owner].connect is True
+
+    await unlock_temp_channel(channel, reason="test", base=base)
+    assert channel.overwrites[granted].connect is True
+    assert owner not in channel.overwrites
+
+
+async def test_unlock_does_not_restore_lobby_grant_over_a_block(guild):
+    blocked = make_member(5, guild)
+    channel, _ = _recording_channel(guild)
+    channel.overwrites[blocked] = discord.PermissionOverwrite(connect=True)
+    base = {blocked: discord.PermissionOverwrite(connect=True)}
+
+    await lock_temp_channel(channel, reason="test", denied=(blocked,))
+    channel.overwrites[blocked] = discord.PermissionOverwrite(view_channel=False, connect=False)
+
+    await unlock_temp_channel(channel, reason="test", base=base)
+    assert channel.overwrites[blocked].connect is False
+
+
 async def test_hide_then_unhide_round_trips_to_an_unrestricted_channel(guild):
     owner = make_member(1, guild)
     channel, _ = _recording_channel(guild, members=[owner])
