@@ -514,3 +514,54 @@ async def test_confirmed_cleanup_finishes_without_fetching_deleted_channel(recov
     assert await r.storage.get_active_temp_channel(200) is None
     assert not await r.store.rows("pending_cleanup")
     assert not await r.store.protects(200)
+
+
+async def test_room_adopts_lobby_overwrites_over_its_category(recovery):
+    # The production create path: an Org Advisor role allowed on the lobby must
+    # reach the room even though the category only lets the division role in.
+    import discord
+    from tests.conftest import make_category
+    r = recovery
+    everyone, division, advisor = object(), object(), object()
+    category = make_category(300, r.world.guild)
+    category.overwrites = {
+        everyone: discord.PermissionOverwrite(connect=False),
+        division: discord.PermissionOverwrite(connect=True),
+    }
+    r.lobby.category = category
+    r.lobby.overwrites = {**category.overwrites, advisor: discord.PermissionOverwrite(connect=True)}
+    await r.queue.tick()
+    sent = r.world.guild.create_voice_channel.call_args.kwargs["overwrites"]
+    assert sent[advisor].connect is True
+    assert sent[division].connect is True and sent[everyone].connect is False
+    assert r.member.voice.channel.id == 200
+
+
+async def test_synced_lobby_lets_discord_inherit_the_category(recovery):
+    import discord
+    from tests.conftest import make_category
+    r = recovery
+    category = make_category(300, r.world.guild)
+    category.overwrites = {object(): discord.PermissionOverwrite(connect=False)}
+    r.lobby.category = category
+    r.lobby.overwrites = dict(category.overwrites)
+    await r.queue.tick()
+    assert "overwrites" not in r.world.guild.create_voice_channel.call_args.kwargs
+    assert r.member.voice.channel.id == 200
+
+
+async def test_rejected_lobby_overwrites_fall_back_to_the_category(recovery, caplog):
+    import discord
+    r = recovery
+    r.lobby.overwrites = {object(): discord.PermissionOverwrite(connect=True)}
+    calls = []
+    async def refuse_overwrites(**kwargs):
+        calls.append(kwargs)
+        if "overwrites" in kwargs:
+            raise forbidden()
+        return await r.world._create_voice_channel(**kwargs)
+    r.world.guild.create_voice_channel.side_effect = refuse_overwrites
+    await r.queue.tick()
+    assert [("overwrites" in c) for c in calls] == [True, False]
+    assert r.world.created_ids == [200]
+    assert "lobby_overwrites_rejected" in caplog.text
