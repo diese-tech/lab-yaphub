@@ -13,7 +13,7 @@ from services.api_recovery import AmbiguousMutation, ApiDeferred, rest_precondit
 from services.diagnostics import log_error_snapshot
 from services.notifications import notify_duplicate_room
 from services.panel import send_room_panel
-from services.permissions import missing_room_permissions
+from services.permissions import missing_room_permissions, room_base_overwrites
 from services.recovery_store import RecoveryStore
 from services.telemetry import pseudonymous_guild_key, pseudonymous_user_key
 from services.temp_channels import (
@@ -318,13 +318,34 @@ class LifecycleRecovery:
             # Persist transmission intent before entering the client. A crash
             # anywhere afterward cannot silently replay the create.
             await self.store.phase(intent["id"], "sent")
-            guard = rest_precondition.set(still_waiting)
-            try:
-                channel = await guild.create_voice_channel(
+            # The lobby is where admins tune who each new room lets in (e.g. an
+            # Org Advisor role allowed into a division category that denies
+            # @everyone). A room only inherits its category, so the lobby's
+            # overwrites are layered on top here; a lobby synced to its
+            # category adds nothing and Discord's own inheritance applies.
+            base = room_base_overwrites(category, lobby)
+            extra = {"overwrites": base} if base != (dict(category.overwrites) if category else {}) else {}
+
+            async def create(**overwrites):
+                return await guild.create_voice_channel(
                     name=build_temp_channel_name(member, profile, prefix), category=category,
                     user_limit=max(0, min(99, int(profile["default_user_limit"] or 0))),
-                    reason=f"YapHub intent {intent['id']}",
+                    reason=f"YapHub intent {intent['id']}", **overwrites,
                 )
+
+            guard = rest_precondition.set(still_waiting)
+            try:
+                try:
+                    channel = await create(**extra)
+                except discord.Forbidden:
+                    if not extra:
+                        raise
+                    # Discord refuses overwrites granting permissions the bot
+                    # lacks. A 403 is a definite rejection, so retrying without
+                    # them cannot duplicate a room; category-only beats none.
+                    logger.warning("recovery lobby_overwrites_rejected guild=%s lobby=%s falling_back=category",
+                                   guild.id, lobby.id)
+                    channel = await create()
             except ApiDeferred:
                 await self.store.phase(intent["id"], "prepared")
                 raise
