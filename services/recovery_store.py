@@ -16,7 +16,10 @@ class RecoveryStore:
     async def transaction(self, operation):
         def run():
             with closing(self.storage._connect()) as connection, connection:
-                connection.execute("begin immediate")
+                # SQLite `begin immediate`, or the Postgres write lock: either
+                # way this transaction runs alone among writers, which the
+                # queue limits and select-then-insert below rely on.
+                self.storage.backend.begin_write(connection)
                 return operation(connection)
         return await asyncio.to_thread(run)
 
@@ -45,7 +48,7 @@ class RecoveryStore:
 
     async def cancel(self, guild, user, revision=None):
         return await self.transaction(lambda c: c.execute(
-            "delete from pending_joins where guild_id=? and user_id=? and (? is null or revision=?)",
+            "delete from pending_joins where guild_id=? and user_id=? and (cast(? as text) is null or revision=?)",
             (str(guild), str(user), revision, revision)).rowcount)
 
     async def defer(self, row, delay):
@@ -98,11 +101,11 @@ class RecoveryStore:
             if changed:
                 now = utc_now_iso()
                 c.execute("insert into telemetry_daily_counts values(?,?,1) on conflict(day,event_type) "
-                          "do update set count=count+1", (now[:10], TELEMETRY_EVENT_ROOM_CREATED))
+                          "do update set count=telemetry_daily_counts.count+1", (now[:10], TELEMETRY_EVENT_ROOM_CREATED))
                 if guild_key:
-                    c.execute("insert or ignore into telemetry_known_guilds values(?,?)", (guild_key, now))
+                    c.execute("insert into telemetry_known_guilds values(?,?) on conflict do nothing", (guild_key, now))
                 if user_key:
-                    c.execute("insert or ignore into telemetry_known_users values(?,?)", (user_key, now))
+                    c.execute("insert into telemetry_known_users values(?,?) on conflict do nothing", (user_key, now))
             return bool(changed)
         return await self.transaction(write)
 

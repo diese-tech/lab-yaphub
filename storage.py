@@ -19,7 +19,7 @@ from config import (
     TELEMETRY_EVENT_ROOM_CREATED,
 )
 
-from storage_backend import SqliteBackend
+from storage_backend import PostgresBackend, SqliteBackend
 
 logger = logging.getLogger("yaphub")
 
@@ -56,10 +56,10 @@ class Storage:
     Every public method is async and offloads the blocking database call to a
     worker thread via asyncio.to_thread, so DB I/O never stalls the bot's
     event loop for other guilds. Connections and schema migrations come from
-    `backend` (see storage_backend.py); SQLite is the only backend today.
+    `backend` (see storage_backend.py): SQLite by default, or PostgreSQL.
     """
 
-    def __init__(self, database_path: str, backend: SqliteBackend | None = None) -> None:
+    def __init__(self, database_path: str, backend: SqliteBackend | PostgresBackend | None = None) -> None:
         self.database_path = database_path
         self.backend = backend if backend is not None else SqliteBackend(database_path)
 
@@ -77,7 +77,8 @@ class Storage:
             with closing(self._connect()) as connection, connection:
                 connection.execute(
                     "insert into api_cooldowns values (?, ?, ?, ?, ?) on conflict(scope_key) do update set "
-                    "deadline_utc=max(deadline_utc, excluded.deadline_utc), attempt=excluded.attempt, "
+                    "deadline_utc=case when excluded.deadline_utc > api_cooldowns.deadline_utc "
+                    "then excluded.deadline_utc else api_cooldowns.deadline_utc end, attempt=excluded.attempt, "
                     "route_key=excluded.route_key, reason=excluded.reason",
                     (state["scope_key"], state["deadline_utc"], state["attempt"], state["route_key"], state["reason"]),
                 )
@@ -89,8 +90,15 @@ class Storage:
                 connection.execute("delete from api_cooldowns where scope_key = ?", (key,))
         await asyncio.to_thread(delete)
 
+    async def close(self) -> None:
+        """Release backend resources (the Postgres connection pool)."""
+        await asyncio.to_thread(self.backend.close)
+
     async def backup(self, destination):
         """SQLite backup API includes committed WAL state; verify before returning."""
+        if self.backend.name != "sqlite":
+            raise NotImplementedError("Storage.backup is SQLite-only; back up Postgres with pg_dump")
+
         def copy():
             target = Path(destination)
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -356,7 +364,7 @@ class Storage:
     ) -> None:
         now = utc_now_iso()
         with closing(self._connect()) as connection, connection:
-            # `insert or replace` also resolves the unique (guild_id,
+            # Replacing the record also resolves the unique (guild_id,
             # owner_user_id) index, so writing a second room for an owner who
             # already has one silently DELETES the first room's record and
             # orphans a live Discord channel -- the incident's failure mode.
@@ -380,9 +388,17 @@ class Storage:
                     channel_id,
                 )
 
+            # Delete-then-insert is `insert or replace` spelled portably: it
+            # removes the row with this channel_id and any row holding the
+            # (guild_id, owner_user_id) slot, then writes the new record.
+            connection.execute(
+                "delete from active_temp_channels "
+                "where channel_id = ? or (guild_id = ? and owner_user_id = ?)",
+                (str(channel_id), str(guild_id), str(owner_user_id)),
+            )
             connection.execute(
                 """
-                insert or replace into active_temp_channels (
+                insert into active_temp_channels (
                     channel_id,
                     guild_id,
                     profile_id,
@@ -502,8 +518,9 @@ class Storage:
         with closing(self._connect()) as connection, connection:
             connection.execute(
                 """
-                insert or ignore into temp_channel_permits (channel_id, user_id, created_at)
+                insert into temp_channel_permits (channel_id, user_id, created_at)
                 values (?, ?, ?)
+                on conflict do nothing
                 """,
                 (str(channel_id), str(user_id), utc_now_iso()),
             )
@@ -539,8 +556,9 @@ class Storage:
         with closing(self._connect()) as connection, connection:
             connection.execute(
                 """
-                insert or ignore into temp_channel_blocks (channel_id, user_id, created_at)
+                insert into temp_channel_blocks (channel_id, user_id, created_at)
                 values (?, ?, ?)
+                on conflict do nothing
                 """,
                 (str(channel_id), str(user_id), utc_now_iso()),
             )
@@ -642,7 +660,7 @@ class Storage:
                 """
                 insert into telemetry_daily_counts (day, event_type, count)
                 values (?, ?, 1)
-                on conflict (day, event_type) do update set count = count + 1
+                on conflict (day, event_type) do update set count = telemetry_daily_counts.count + 1
                 """,
                 (day, event_type),
             )
@@ -654,8 +672,9 @@ class Storage:
         with closing(self._connect()) as connection, connection:
             connection.execute(
                 """
-                insert or ignore into telemetry_known_users (user_key, first_seen_at)
+                insert into telemetry_known_users (user_key, first_seen_at)
                 values (?, ?)
+                on conflict do nothing
                 """,
                 (user_key, utc_now_iso()),
             )
@@ -667,8 +686,9 @@ class Storage:
         with closing(self._connect()) as connection, connection:
             connection.execute(
                 """
-                insert or ignore into telemetry_known_guilds (guild_key, first_seen_at)
+                insert into telemetry_known_guilds (guild_key, first_seen_at)
                 values (?, ?)
+                on conflict do nothing
                 """,
                 (guild_key, utc_now_iso()),
             )

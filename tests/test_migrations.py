@@ -11,6 +11,10 @@ from migrations import SQLITE_MIGRATIONS, Migration, apply_migrations
 from storage import Storage
 from storage_backend import SqliteBackend, create_backend
 
+# These tests build and inspect SQLite files directly. The Postgres backend
+# has its own tests in test_postgres_backend.py.
+pytestmark = pytest.mark.sqlite_only
+
 EXPECTED_TABLES = {
     "guild_configs", "temp_vc_profiles", "active_temp_channels", "temp_channel_permits",
     "temp_channel_blocks", "telemetry_daily_counts", "telemetry_known_users", "telemetry_known_guilds",
@@ -208,8 +212,8 @@ def test_default_backend_is_sqlite(tmp_path):
         assert isinstance(create_backend(name, path), SqliteBackend)
 
 
-def test_postgres_backend_is_refused_until_it_exists(tmp_path):
-    with pytest.raises(ValueError, match="not available yet"):
+def test_postgres_backend_requires_database_url(tmp_path):
+    with pytest.raises(ValueError, match="needs DATABASE_URL"):
         create_backend("postgres", str(tmp_path / "s.sqlite3"))
 
 

@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 from commands import YapGroup
 from config import (
     DATABASE_PATH,
+    DATABASE_URL,
     DB_BACKEND,
     RECONCILE_INTERVAL_MINUTES,
     STATS_REFRESH_INTERVAL_HOURS,
@@ -66,7 +67,7 @@ class YapHubBot(commands.Bot):
             intents=intents,
         )
 
-        self.storage = Storage(DATABASE_PATH, backend=create_backend(DB_BACKEND, DATABASE_PATH))
+        self.storage = Storage(DATABASE_PATH, backend=create_backend(DB_BACKEND, DATABASE_PATH, DATABASE_URL))
         self.api_recovery = ApiRecovery(self.storage)
         self.http = RecoveryHTTPClient(self.http, self.api_recovery)
         self._connection.http = self.http
@@ -165,6 +166,8 @@ class YapHubBot(commands.Bot):
         if self.stats_server_runner is not None:
             await self.stats_server_runner.cleanup()
         await super().close()
+        if getattr(self, "storage", None) is not None:
+            await self.storage.close()
 
     async def load_runtime_cache(self) -> None:
         self.profile_cache = {

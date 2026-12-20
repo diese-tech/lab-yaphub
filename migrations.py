@@ -1,19 +1,25 @@
-"""Versioned schema migrations for the SQLite backend.
+"""Versioned schema migrations for both storage backends.
 
 `schema_migrations` records which versions a database has applied, so each
 migration runs exactly once per database. It replaces the
 `pragma table_info` checks that used to run on every startup.
 
 Adding a schema change:
-  1. Append a `Migration` with the next version number to `SQLITE_MIGRATIONS`.
-  2. Do NOT edit schema.sql. It is frozen as the version-1 baseline; a new
-     column added there would collide with the migration that adds it.
+  1. Append a `Migration` with the next version number to BOTH
+     `SQLITE_MIGRATIONS` and `POSTGRES_MIGRATIONS`, with the same name.
+     A test fails if the two lists drift apart.
+  2. Do NOT edit schema.sql or schema_postgres.sql. They are frozen as the
+     version-1 baselines; a new column added there would collide with the
+     migration that adds it.
 
 Version 1 is special: it adopts databases created before versioning existed
 (every production database today). It runs schema.sql (all `if not exists`)
 and adds the columns older databases are missing, checking each first. That
 check is the one place `pragma table_info` remains, and it runs once per
 database. Every later migration is plain DDL inside a transaction.
+
+On PostgreSQL there is nothing to adopt: version 1 creates the schema from
+schema_postgres.sql inside one transaction (Postgres DDL is transactional).
 """
 
 from __future__ import annotations
@@ -28,6 +34,7 @@ from pathlib import Path
 logger = logging.getLogger("yaphub")
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+POSTGRES_SCHEMA_PATH = Path(__file__).with_name("schema_postgres.sql")
 
 CREATE_SCHEMA_MIGRATIONS = (
     "create table if not exists schema_migrations ("
@@ -72,6 +79,27 @@ SQLITE_MIGRATIONS: tuple[Migration, ...] = (
 )
 
 
+def _postgres_statements(script: str) -> list[str]:
+    """Split schema_postgres.sql into statements. The file holds only DDL with
+    no semicolons inside strings or bodies, which a test checks."""
+    lines = [line for line in script.splitlines() if not line.lstrip().startswith("--")]
+    return [statement.strip() for statement in "\n".join(lines).split(";") if statement.strip()]
+
+
+def _postgres_baseline(connection) -> None:
+    for statement in _postgres_statements(POSTGRES_SCHEMA_PATH.read_text(encoding="utf-8")):
+        connection.execute(statement)
+
+
+POSTGRES_MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "baseline", _postgres_baseline),
+)
+
+
+def _begin_immediate(connection) -> None:
+    connection.execute("begin immediate")
+
+
 def _is_applied(connection: sqlite3.Connection, version: int) -> bool:
     return connection.execute(
         "select 1 from schema_migrations where version = ?", (version,)
@@ -88,13 +116,14 @@ def _record(connection: sqlite3.Connection, migration: Migration) -> None:
 def apply_migrations(
     connection: sqlite3.Connection,
     migrations: Sequence[Migration] = SQLITE_MIGRATIONS,
+    begin: Callable[[object], None] = _begin_immediate,
 ) -> list[int]:
     """Apply every migration this database has not recorded. Returns the
     versions applied by this call.
 
     Each transactional migration and its version record commit together, and
-    `begin immediate` makes a concurrent starter wait and then see the version
-    as applied. A database that records a version newer than this code knows
+    `begin` (SQLite `begin immediate`, or the Postgres write lock) makes a
+    concurrent starter wait and then see the version as applied. A database that records a version newer than this code knows
     (a rollback to older code) is logged and left alone: migrations are
     additive, so older code keeps working against the newer schema.
     """
@@ -107,7 +136,7 @@ def apply_migrations(
         if _is_applied(connection, migration.version):
             continue
         if migration.transactional:
-            connection.execute("begin immediate")
+            begin(connection)
             try:
                 if _is_applied(connection, migration.version):
                     connection.rollback()
@@ -120,7 +149,7 @@ def apply_migrations(
                 raise
         else:
             migration.apply(connection)
-            connection.execute("begin immediate")
+            begin(connection)
             if not _is_applied(connection, migration.version):
                 _record(connection, migration)
             connection.commit()

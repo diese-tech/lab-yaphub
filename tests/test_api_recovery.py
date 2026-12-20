@@ -143,6 +143,7 @@ async def test_persistence_failure_does_not_open_gate(api):
         await api.admit(RequestInfo("GET", "/users/@me"))
 
 
+@pytest.mark.sqlite_only
 async def test_backup_includes_wal_and_validates(api, tmp_path):
     await api.storage.save_api_cooldown({"scope_key": "global", "deadline_utc": time.time() + 999,
                                        "attempt": 1, "route_key": "GET /users/@me:", "reason": "discord"})
