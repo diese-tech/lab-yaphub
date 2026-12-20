@@ -22,6 +22,11 @@ from services.temp_channels import (
 
 logger = logging.getLogger("yaphub")
 
+# Shadow occupancy tracking (empty_since) is observed and logged only; it
+# never decides a deletion yet. A room recorded empty for longer than this,
+# but still tracked, means the existing cleanup path is lagging behind it.
+SHADOW_STALE_EMPTY_SECONDS = 120
+
 
 class LifecycleRecovery:
     def __init__(self, bot):
@@ -35,6 +40,7 @@ class LifecycleRecovery:
         self.wait_seconds = 0.0
         self.audit_checked = set()
         self.join_turns = {}
+        self.stale_empty_logged = set()
 
     async def initialize(self):
         await self.store.restore()
@@ -124,9 +130,55 @@ class LifecycleRecovery:
         await self.schedule_reconcile()
 
     async def schedule_reconcile(self):
-        for row in await self.bot.storage.list_active_temp_channels():
+        rows = await self.bot.storage.list_active_temp_channels()
+        for row in rows:
             await self.store.cleanup(row["guild_id"], row["channel_id"], wake_existing=False)
+        await self.observe_occupancy(rows)
         await self.refresh_counts()
+
+    async def note_occupancy(self, channel):
+        """Shadow-record one tracked room's occupancy from a gateway event."""
+        if channel is None or channel.id not in self.bot.active_temp_channel_ids:
+            return
+        try:
+            await self.bot.storage.record_room_occupancy({channel.id: not channel.members}, time.time())
+        except Exception:
+            # Shadow bookkeeping must never disturb the voice event handler.
+            logger.exception("occupancy shadow_write_failed channel=%s", channel.id)
+
+    async def observe_occupancy(self, rows):
+        """Shadow-record occupancy for every tracked room from the gateway cache.
+
+        Reads only the local cache: no API calls. A room whose guild or
+        channel is not cached is left as it is; absence from the cache is not
+        proof of anything.
+        """
+        now = time.time()
+        observations = {}
+        for row in rows:
+            guild = self.bot.get_guild(int(row["guild_id"]))
+            if guild is None or getattr(guild, "unavailable", False):
+                continue
+            channel = guild.get_channel(int(row["channel_id"]))
+            if channel is None:
+                continue
+            observations[int(row["channel_id"])] = not channel.members
+        try:
+            await self.bot.storage.record_room_occupancy(observations, now)
+        except Exception:
+            logger.exception("occupancy shadow_write_failed sweep=1")
+            return
+        # Report rooms the existing cleanup path has left empty for too long.
+        # Logged once per room until it is no longer stale.
+        stale = set()
+        for row in await self.bot.storage.list_active_temp_channels():
+            since = row["empty_since"]
+            if since is not None and now - since > SHADOW_STALE_EMPTY_SECONDS:
+                stale.add(row["channel_id"])
+                if row["channel_id"] not in self.stale_empty_logged:
+                    logger.warning("occupancy shadow_stale_empty guild=%s channel=%s empty_for=%.0f",
+                                   row["guild_id"], row["channel_id"], now - since)
+        self.stale_empty_logged = stale
 
     def start(self):
         if not self.tasks:
@@ -301,7 +353,7 @@ class LifecycleRecovery:
             try:
                 channel = await _fetch_guild_channel(self.bot, guild, int(intent["channel_id"]))
             except discord.NotFound:
-                await self.bot.storage.delete_active_temp_channel(int(intent["channel_id"]))
+                await self.bot.storage.delete_active_temp_channel(int(intent["channel_id"]), via="not_found")
                 self.bot.active_temp_channel_ids.discard(int(intent["channel_id"]))
                 await self.store.deleted(intent["channel_id"])
                 raise ApiDeferred(1) from None
@@ -313,7 +365,7 @@ class LifecycleRecovery:
                 try:
                     existing_channel = await _fetch_guild_channel(self.bot, guild, int(existing["channel_id"]))
                 except discord.NotFound:
-                    await self.bot.storage.delete_active_temp_channel(int(existing["channel_id"]))
+                    await self.bot.storage.delete_active_temp_channel(int(existing["channel_id"]), via="not_found")
                     self.bot.active_temp_channel_ids.discard(int(existing["channel_id"]))
                     raise ApiDeferred(1) from None
                 if existing_channel:
@@ -504,7 +556,8 @@ class LifecycleRecovery:
             return
         blocked_panel = await self.store.transaction(lambda c: c.execute(
             "select 1 from creation_intents where channel_id=? and phase='panel_blocked'", (row["channel_id"],)).fetchone() is not None)
-        remains = await _reconcile_row(self.bot, tracked, int(row["channel_id"]), skip_panel=blocked_panel)
+        remains = await _reconcile_row(
+            self.bot, tracked, int(row["channel_id"]), skip_panel=blocked_panel, via="cleanup_queue")
         if not remains:
             self.bot.active_temp_channel_ids.discard(int(row["channel_id"]))
             await self.store.deleted(row["channel_id"])

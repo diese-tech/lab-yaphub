@@ -345,7 +345,7 @@ async def on_guild_channel_delete(channel):
     if channel.id in bot.active_temp_channel_ids:
         row = await bot.storage.get_active_temp_channel(channel.id)
         if row is not None and int(row["guild_id"]) == channel.guild.id:
-            await bot.storage.delete_active_temp_channel(channel.id)
+            await bot.storage.delete_active_temp_channel(channel.id, via="channel_delete")
             bot.active_temp_channel_ids.discard(channel.id)
             await bot.lifecycle_recovery.store.deleted(channel.id)
             logger.info("temp_room gateway_deletion_confirmed channel=%s", channel.id)
@@ -382,6 +382,10 @@ async def on_voice_state_update(
 
     if before_channel is not None:
         await bot.lifecycle_recovery.cancel_departure(member, after_channel)
+
+    # Shadow occupancy record (empty_since); observed and logged only.
+    await bot.lifecycle_recovery.note_occupancy(before_channel)
+    await bot.lifecycle_recovery.note_occupancy(after_channel)
 
     if before_channel is not None and before_channel.id in bot.active_temp_channel_ids:
         try:

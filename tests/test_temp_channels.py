@@ -87,7 +87,7 @@ async def test_reconcile_deletes_record_for_missing_channel():
 
     await reconcile_active_temp_channels(bot)
 
-    bot.storage.delete_active_temp_channel.assert_awaited_once_with(500)
+    bot.storage.delete_active_temp_channel.assert_awaited_once_with(500, via="not_found")
     assert bot.active_temp_channel_ids == set()
 
 
@@ -102,7 +102,7 @@ async def test_reconcile_deletes_empty_room():
     await reconcile_active_temp_channels(bot)
 
     channel.delete.assert_awaited_once()
-    bot.storage.delete_active_temp_channel.assert_awaited_once_with(500)
+    bot.storage.delete_active_temp_channel.assert_awaited_once_with(500, via="reconcile")
     assert bot.active_temp_channel_ids == set()
 
 
