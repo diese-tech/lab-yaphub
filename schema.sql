@@ -1,3 +1,9 @@
+-- Version-1 baseline schema. FROZEN: do not edit.
+-- Schema changes are new versioned migrations in migrations.py, applied once
+-- per database and recorded in schema_migrations. A column or table added
+-- here instead would never reach existing databases, and would collide with
+-- the migration that adds it on new ones.
+
 create table if not exists guild_configs (
   guild_id text primary key,
   temp_channel_prefix text not null default '',

@@ -146,7 +146,7 @@ DISCORD_TOKEN=your_discord_bot_token_here
 YAPHUB_DATA_DIR=./data
 ```
 
-`YAPHUB_DB_PATH` can be used to explicitly set the SQLite path and takes precedence over `YAPHUB_DATA_DIR`. `YAPHUB_ANALYTICS_SECRET` is optional and enables pseudonymous unique-user and unique-server telemetry.
+`YAPHUB_DB_PATH` can be used to explicitly set the SQLite path and takes precedence over `YAPHUB_DATA_DIR`. `YAPHUB_DB_BACKEND` selects the storage backend; `sqlite` is the default and currently the only option (PostgreSQL is planned, see issue #44). Schema changes are versioned migrations in `migrations.py`, recorded per database in `schema_migrations`. `YAPHUB_ANALYTICS_SECRET` is optional and enables pseudonymous unique-user and unique-server telemetry.
 
 **Never commit bot tokens or analytics secrets to GitHub.**
 

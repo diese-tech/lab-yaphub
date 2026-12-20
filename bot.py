@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 from commands import YapGroup
 from config import (
     DATABASE_PATH,
+    DB_BACKEND,
     RECONCILE_INTERVAL_MINUTES,
     STATS_REFRESH_INTERVAL_HOURS,
     STATS_SERVER_HOST,
@@ -29,6 +30,7 @@ from services.temp_channels import (
     runtime_active_channel_ids,
 )
 from storage import Storage
+from storage_backend import create_backend
 
 load_dotenv(".env.local")
 load_dotenv()
@@ -64,7 +66,7 @@ class YapHubBot(commands.Bot):
             intents=intents,
         )
 
-        self.storage = Storage(DATABASE_PATH)
+        self.storage = Storage(DATABASE_PATH, backend=create_backend(DB_BACKEND, DATABASE_PATH))
         self.api_recovery = ApiRecovery(self.storage)
         self.http = RecoveryHTTPClient(self.http, self.api_recovery)
         self._connection.http = self.http
