@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import sqlite3
+import time
 import uuid
 from collections.abc import Sequence
 from contextlib import closing
@@ -29,6 +30,28 @@ SQLITE_BUSY_TIMEOUT_SECONDS = 5.0
 
 def utc_now_iso() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()
+
+
+def _log_shadow_reap(removed: sqlite3.Row, channel_id: int, via: str) -> None:
+    """Compare a committed room removal against the shadow occupancy record.
+
+    Shadow-only (empty_since is never used to delete yet). Logged after the
+    delete commits, once per removed row, from whichever path removed it.
+    """
+    empty_since = removed["empty_since"]
+    if empty_since is None:
+        # The shadow record never saw this room empty: an event was missed,
+        # the room was gone before it was observed, or it was removed while
+        # occupied (for example a moderator deleting it; see `via`).
+        logger.info(
+            "occupancy shadow_disagree guild=%s channel=%s reason=removed_without_empty_since via=%s",
+            removed["guild_id"], channel_id, via,
+        )
+    else:
+        logger.info(
+            "occupancy shadow_reap guild=%s channel=%s empty_for=%.1f via=%s",
+            removed["guild_id"], channel_id, time.time() - empty_since, via,
+        )
 
 
 class Storage:
@@ -499,15 +522,24 @@ class Storage:
                 (str(owner_user_id), utc_now_iso(), str(channel_id)),
             )
 
-    async def delete_active_temp_channel(self, channel_id: int) -> None:
-        await asyncio.to_thread(self._delete_active_temp_channel, channel_id)
+    async def delete_active_temp_channel(self, channel_id: int, *, via: str = "unspecified") -> None:
+        removed = await asyncio.to_thread(self._delete_active_temp_channel, channel_id)
+        if removed is not None:
+            _log_shadow_reap(removed, channel_id, via)
 
-    def _delete_active_temp_channel(self, channel_id: int) -> None:
+    def _delete_active_temp_channel(self, channel_id: int) -> sqlite3.Row | None:
+        """Delete a room's records; return the removed row's shadow fields.
+
+        The read and the delete are one statement, so `empty_since` is the
+        value at the actual deletion boundary, and a second delete of a row
+        that is already gone returns None (no double-counted shadow log).
+        """
         with closing(self._connect()) as connection, connection:
-            connection.execute(
-                "delete from active_temp_channels where channel_id = ?",
+            removed = connection.execute(
+                "delete from active_temp_channels where channel_id = ? "
+                "returning guild_id, empty_since",
                 (str(channel_id),),
-            )
+            ).fetchone()
             connection.execute(
                 "delete from temp_channel_permits where channel_id = ?",
                 (str(channel_id),),
@@ -516,6 +548,7 @@ class Storage:
                 "delete from temp_channel_blocks where channel_id = ?",
                 (str(channel_id),),
             )
+        return removed
 
     async def add_permit(self, channel_id: int, user_id: int) -> None:
         await asyncio.to_thread(self._add_permit, channel_id, user_id)

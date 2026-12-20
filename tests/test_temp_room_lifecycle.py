@@ -561,11 +561,11 @@ async def test_one_bad_row_does_not_abort_the_whole_reconcile_pass(env, caplog):
     original_delete = env["storage"].delete_active_temp_channel
     calls = {"n": 0}
 
-    async def _flaky_delete(channel_id):
+    async def _flaky_delete(channel_id, **kwargs):
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("transient storage failure")
-        await original_delete(channel_id)
+        await original_delete(channel_id, **kwargs)
 
     env["bot"].storage = Mock(wraps=env["storage"])
     env["bot"].storage.delete_active_temp_channel = AsyncMock(side_effect=_flaky_delete)

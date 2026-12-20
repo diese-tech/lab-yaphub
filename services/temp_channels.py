@@ -194,8 +194,11 @@ async def reconcile_active_temp_channels(bot) -> None:
     bot.active_temp_channel_ids = tracked_ids | (bot.active_temp_channel_ids - ids_before)
 
 
-async def _reconcile_row(bot, row, channel_id: int, *, skip_panel=False) -> bool:
-    """Reconcile one tracked room. Returns True if it should stay tracked."""
+async def _reconcile_row(bot, row, channel_id: int, *, skip_panel=False, via="reconcile") -> bool:
+    """Reconcile one tracked room. Returns True if it should stay tracked.
+
+    `via` tags the shadow occupancy log when this deletes an empty room.
+    """
     guild = bot.get_guild(int(row["guild_id"]))
 
     if guild is None:
@@ -224,7 +227,7 @@ async def _reconcile_row(bot, row, channel_id: int, *, skip_panel=False) -> bool
             guild.id,
             channel_id,
         )
-        await bot.storage.delete_active_temp_channel(channel_id)
+        await bot.storage.delete_active_temp_channel(channel_id, via="not_found")
         clear_rename_history(channel_id)
         return False
     except (discord.Forbidden, discord.HTTPException):
@@ -247,7 +250,7 @@ async def _reconcile_row(bot, row, channel_id: int, *, skip_panel=False) -> bool
             guild.id,
             channel_id,
         )
-        await bot.storage.delete_active_temp_channel(channel_id)
+        await bot.storage.delete_active_temp_channel(channel_id, via="not_voice_channel")
         clear_rename_history(channel_id)
         return False
 
@@ -263,7 +266,7 @@ async def _reconcile_row(bot, row, channel_id: int, *, skip_panel=False) -> bool
         if await delete_managed_channel(
             channel, "YapHub reconcile cleanup for empty temp VC"
         ):
-            await bot.storage.delete_active_temp_channel(channel_id)
+            await bot.storage.delete_active_temp_channel(channel_id, via=via)
             clear_rename_history(channel_id)
             logger.info(
                 "temp_room reconcile_cleanup_ok guild=%s channel=%s",
@@ -332,7 +335,7 @@ async def resolve_existing_owned_channel(
         raise UnresolvableTempChannel(channel_id) from error
 
     if channel is None:
-        await bot.storage.delete_active_temp_channel(channel_id)
+        await bot.storage.delete_active_temp_channel(channel_id, via="replaced_missing")
         bot.active_temp_channel_ids.discard(channel_id)
         clear_rename_history(channel_id)
         return None
@@ -345,7 +348,7 @@ async def resolve_existing_owned_channel(
             # room so the caller blocks a duplicate instead of creating one.
             return channel
 
-        await bot.storage.delete_active_temp_channel(channel_id)
+        await bot.storage.delete_active_temp_channel(channel_id, via="replaced_empty")
         bot.active_temp_channel_ids.discard(channel_id)
         clear_rename_history(channel_id)
         return None
@@ -621,7 +624,7 @@ async def _create_temp_room_locked(
                 member.id,
                 temp_channel.id,
             )
-            await bot.storage.delete_active_temp_channel(temp_channel.id)
+            await bot.storage.delete_active_temp_channel(temp_channel.id, via="create_rollback")
             bot.active_temp_channel_ids.discard(temp_channel.id)
             clear_rename_history(temp_channel.id)
             await record_room_create_failed(bot)
@@ -691,7 +694,7 @@ async def cleanup_temp_channel(
         # counts as confirmed-gone below, so the record is still cleared.
         return
 
-    await bot.storage.delete_active_temp_channel(channel.id)
+    await bot.storage.delete_active_temp_channel(channel.id, via="departure")
     bot.active_temp_channel_ids.discard(channel.id)
     clear_rename_history(channel.id)
     logger.info(

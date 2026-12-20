@@ -345,7 +345,7 @@ async def on_guild_channel_delete(channel):
     if channel.id in bot.active_temp_channel_ids:
         row = await bot.storage.get_active_temp_channel(channel.id)
         if row is not None and int(row["guild_id"]) == channel.guild.id:
-            await bot.storage.delete_active_temp_channel(channel.id)
+            await bot.storage.delete_active_temp_channel(channel.id, via="channel_delete")
             bot.active_temp_channel_ids.discard(channel.id)
             await bot.lifecycle_recovery.store.deleted(channel.id)
             logger.info("temp_room gateway_deletion_confirmed channel=%s", channel.id)

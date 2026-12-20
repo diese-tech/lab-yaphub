@@ -353,7 +353,7 @@ class LifecycleRecovery:
             try:
                 channel = await _fetch_guild_channel(self.bot, guild, int(intent["channel_id"]))
             except discord.NotFound:
-                await self.bot.storage.delete_active_temp_channel(int(intent["channel_id"]))
+                await self.bot.storage.delete_active_temp_channel(int(intent["channel_id"]), via="not_found")
                 self.bot.active_temp_channel_ids.discard(int(intent["channel_id"]))
                 await self.store.deleted(intent["channel_id"])
                 raise ApiDeferred(1) from None
@@ -365,7 +365,7 @@ class LifecycleRecovery:
                 try:
                     existing_channel = await _fetch_guild_channel(self.bot, guild, int(existing["channel_id"]))
                 except discord.NotFound:
-                    await self.bot.storage.delete_active_temp_channel(int(existing["channel_id"]))
+                    await self.bot.storage.delete_active_temp_channel(int(existing["channel_id"]), via="not_found")
                     self.bot.active_temp_channel_ids.discard(int(existing["channel_id"]))
                     raise ApiDeferred(1) from None
                 if existing_channel:
@@ -528,7 +528,6 @@ class LifecycleRecovery:
         if tracked is None:
             await self.store.cleanup_result(row)
             return
-        empty_since = tracked["empty_since"]
         if await self.store.protects(row["channel_id"]):
             await self.store.cleanup_result(row, 5)
             if empty_observed:
@@ -552,15 +551,14 @@ class LifecycleRecovery:
         # instead of reconciling the stale row and fetching a deleted channel.
         tracked = await self.bot.storage.get_active_temp_channel(int(row["channel_id"]))
         if tracked is None:
-            self.log_shadow_reap(row, empty_since)
             await self.store.deleted(row["channel_id"])
             await self.store.cleanup_result(row)
             return
         blocked_panel = await self.store.transaction(lambda c: c.execute(
             "select 1 from creation_intents where channel_id=? and phase='panel_blocked'", (row["channel_id"],)).fetchone() is not None)
-        remains = await _reconcile_row(self.bot, tracked, int(row["channel_id"]), skip_panel=blocked_panel)
+        remains = await _reconcile_row(
+            self.bot, tracked, int(row["channel_id"]), skip_panel=blocked_panel, via="cleanup_queue")
         if not remains:
-            self.log_shadow_reap(row, empty_since)
             self.bot.active_temp_channel_ids.discard(int(row["channel_id"]))
             await self.store.deleted(row["channel_id"])
             await self.store.cleanup_result(row)
@@ -572,14 +570,3 @@ class LifecycleRecovery:
                     "delay_seconds=60 reason=room_still_tracked",
                     row["guild_id"], row["channel_id"],
                 )
-
-    def log_shadow_reap(self, row, empty_since):
-        """Compare a completed cleanup against the shadow occupancy record."""
-        if empty_since is None:
-            # Cleanup removed a room the shadow record never saw empty. Either
-            # an event was missed or the room was gone before it was observed.
-            logger.info("occupancy shadow_disagree guild=%s channel=%s reason=removed_without_empty_since",
-                        row["guild_id"], row["channel_id"])
-        else:
-            logger.info("occupancy shadow_reap guild=%s channel=%s empty_for=%.1f",
-                        row["guild_id"], row["channel_id"], time.time() - empty_since)
