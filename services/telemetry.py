@@ -161,7 +161,7 @@ async def backfill_known_guilds(bot) -> None:
     is live.
 
     Guarded against secret rotation: a rotated secret hashes the same guild
-    differently, and record_known_guild's `insert or ignore` only dedupes
+    differently, and record_known_guild's `on conflict do nothing` only dedupes
     identical hashes -- so blindly re-running this on every startup after a
     rotation would insert a second, permanently-unmatchable row per guild
     and silently inflate servers_served. This function fingerprints the

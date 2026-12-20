@@ -15,8 +15,8 @@ only resolves inside Railway, so run it through a Railway tunnel:
     # terminal 2: inject the Postgres service's DATABASE_URL, point it at the tunnel
     railway run --service Postgres python scripts/pg_check.py --host 127.0.0.1 --port <tunnel port>
 
-Needs psycopg 3, which the bot does not depend on yet:
-    pip install "psycopg[binary]"
+Needs psycopg 3, which is in requirements.txt:
+    pip install -r requirements.txt
 """
 
 from __future__ import annotations

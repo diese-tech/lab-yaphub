@@ -16,9 +16,11 @@ RECONCILE_MIN_ROOM_AGE_SECONDS = 60
 
 DATA_DIR = os.getenv("YAPHUB_DATA_DIR", "data")
 DATABASE_PATH = os.getenv("YAPHUB_DB_PATH", os.path.join(DATA_DIR, "yaphub.sqlite3"))
-# Storage backend (see storage_backend.py). "sqlite" is the only one today and
-# the default; "postgres" is planned (issue #44) and is refused until it exists.
+# Storage backend (see storage_backend.py): "sqlite" (the default) or
+# "postgres". Postgres reads DATABASE_URL, which on Railway is a reference
+# variable to the Postgres service and must never be logged.
 DB_BACKEND = os.getenv("YAPHUB_DB_BACKEND", "sqlite")
+DATABASE_URL = os.getenv("DATABASE_URL")
 
 # Telemetry event-type strings, stored in telemetry_daily_counts.event_type.
 # Defined here (not in storage.py or services/telemetry.py) so both can

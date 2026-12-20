@@ -11,6 +11,8 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
+import pytest
+
 import bot as bot_module
 from services import lifecycle_recovery
 from services.temp_channels import reconcile_active_temp_channels
@@ -25,6 +27,7 @@ async def _since(storage, channel_id):
     return (await storage.get_active_temp_channel(channel_id))["empty_since"]
 
 
+@pytest.mark.sqlite_only
 async def test_migration_adds_empty_since_to_existing_database(tmp_path):
     path = str(tmp_path / "old.sqlite3")
     with closing(sqlite3.connect(path)) as connection, connection:
@@ -211,7 +214,7 @@ async def test_reconcile_loop_removal_is_logged_with_its_path(recovery, caplog):
     r.world.move(r.member, None)
     await r.queue.note_occupancy(room)
     old = (datetime.now(UTC) - timedelta(hours=1)).replace(microsecond=0).isoformat()
-    with closing(sqlite3.connect(r.storage.database_path)) as connection, connection:
+    with closing(r.storage._connect()) as connection, connection:
         connection.execute("update active_temp_channels set created_at = ?", (old,))
     with caplog.at_level(logging.INFO, logger="yaphub"):
         await reconcile_active_temp_channels(r.bot)

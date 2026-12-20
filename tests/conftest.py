@@ -387,3 +387,67 @@ def _reset_module_level_state():
     room_actions._rename_history.clear()
     yield
     room_actions._rename_history.clear()
+
+
+# --- Running the suite against PostgreSQL -----------------------------------
+#
+# With YAPHUB_TEST_POSTGRES_URL set (CI does this in a second job), every
+# `Storage(path)` a test builds without an explicit backend gets a
+# PostgresBackend instead, in its own schema derived from the path: the same
+# path in one test (a simulated restart) maps to the same schema. Schemas and
+# pools are dropped after each test. Tests that inspect the SQLite file
+# directly are marked `sqlite_only` and skipped in that mode.
+
+POSTGRES_TEST_URL_ENV = "YAPHUB_TEST_POSTGRES_URL"
+
+
+def postgres_test_url() -> str | None:
+    import os
+
+    return os.environ.get(POSTGRES_TEST_URL_ENV) or None
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "sqlite_only: inspects the SQLite file directly; skipped on Postgres")
+
+
+def pytest_collection_modifyitems(config, items):
+    if postgres_test_url() is None:
+        return
+    skip = pytest.mark.skip(reason="SQLite-only test (YAPHUB_TEST_POSTGRES_URL is set)")
+    for item in items:
+        if item.get_closest_marker("sqlite_only"):
+            item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def _postgres_storage_backend(monkeypatch):
+    url = postgres_test_url()
+    if url is None:
+        yield
+        return
+
+    import hashlib
+
+    import psycopg
+
+    import storage as storage_module
+    from storage_backend import PostgresBackend
+
+    backends: dict[str, PostgresBackend] = {}
+
+    def backend_for(database_path):
+        key = str(database_path)
+        if key not in backends:
+            schema = "t_" + hashlib.sha1(key.encode()).hexdigest()[:20]
+            backends[key] = PostgresBackend(url, schema=schema, min_size=1, max_size=5)
+        return backends[key]
+
+    monkeypatch.setattr(storage_module, "SqliteBackend", backend_for)
+    yield
+    for backend in backends.values():
+        backend.close()
+    if backends:
+        with psycopg.connect(url, autocommit=True) as admin:
+            for backend in backends.values():
+                admin.execute(f'drop schema if exists "{backend.schema}" cascade')

@@ -385,11 +385,10 @@ async def _age_record(storage: Storage, channel_id: int, seconds: int = 3600) ->
     member has not been moved in yet is not an orphan), so incident tests
     have to age the record to reach the cleanup branch.
     """
-    import sqlite3
     from datetime import UTC, datetime, timedelta
 
     created = (datetime.now(UTC) - timedelta(seconds=seconds)).replace(microsecond=0)
-    connection = sqlite3.connect(storage.database_path)
+    connection = storage._connect()
     with connection:
         connection.execute(
             "update active_temp_channels set created_at = ? where channel_id = ?",

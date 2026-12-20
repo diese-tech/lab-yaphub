@@ -79,7 +79,7 @@ def _rooms(env) -> set[int]:
 
 def _backdate(storage: Storage, channel_id: int, seconds: int = 3600) -> None:
     created = (datetime.now(UTC) - timedelta(seconds=seconds)).replace(microsecond=0)
-    connection = sqlite3.connect(storage.database_path)
+    connection = storage._connect()
     with connection:
         connection.execute(
             "update active_temp_channels set created_at = ? where channel_id = ?",

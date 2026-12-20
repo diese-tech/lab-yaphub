@@ -194,7 +194,6 @@ async def test_a_missing_permissions_refusal_records_room_create_failed(env):
 
 
 async def test_reconcile_deleting_an_empty_room_records_reconcile_cleanup_ok(env):
-    import sqlite3
     from datetime import UTC, datetime, timedelta
 
     env["world"].add_channel(500, members=[])
@@ -202,7 +201,7 @@ async def test_reconcile_deleting_an_empty_room_records_reconcile_cleanup_ok(env
         channel_id=500, guild_id=1, profile_id="profile-1", owner_user_id=7
     )
     old = (datetime.now(UTC) - timedelta(hours=1)).replace(microsecond=0).isoformat()
-    connection = sqlite3.connect(env["storage"].database_path)
+    connection = env["storage"]._connect()
     with connection:
         connection.execute(
             "update active_temp_channels set created_at = ? where channel_id = ?", (old, "500")
@@ -217,7 +216,6 @@ async def test_reconcile_deleting_an_empty_room_records_reconcile_cleanup_ok(env
 
 
 async def test_reconcile_failing_to_delete_records_reconcile_cleanup_failed(env):
-    import sqlite3
     from datetime import UTC, datetime, timedelta
 
     env["world"].add_channel(501, members=[])
@@ -226,7 +224,7 @@ async def test_reconcile_failing_to_delete_records_reconcile_cleanup_failed(env)
         channel_id=501, guild_id=1, profile_id="profile-1", owner_user_id=7
     )
     old = (datetime.now(UTC) - timedelta(hours=1)).replace(microsecond=0).isoformat()
-    connection = sqlite3.connect(env["storage"].database_path)
+    connection = env["storage"]._connect()
     with connection:
         connection.execute(
             "update active_temp_channels set created_at = ? where channel_id = ?", (old, "501")
@@ -251,7 +249,6 @@ async def test_telemetry_never_persists_a_raw_discord_id_anywhere(env):
     the substring check cannot accidentally match an unrelated short number
     that happens to appear in a timestamp or a count.
     """
-    import sqlite3
 
     distinctive_guild_id = 918273645918273645
     distinctive_user_id = 837465928374659283
@@ -268,8 +265,7 @@ async def test_telemetry_never_persists_a_raw_discord_id_anywhere(env):
             make_profile(guild_id=distinctive_guild_id, join_channel_id=other_lobby.id),
         )
 
-    connection = sqlite3.connect(env["storage"].database_path)
-    connection.row_factory = sqlite3.Row
+    connection = env["storage"]._connect()
     all_telemetry_text = []
     for table in ("telemetry_daily_counts", "telemetry_known_users", "telemetry_known_guilds"):
         for row in connection.execute(f"select * from {table}"):  # noqa: S608 -- fixed table names

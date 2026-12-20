@@ -409,6 +409,7 @@ def _create_pre_migration_schema(db_path: str) -> None:
         connection.close()
 
 
+@pytest.mark.sqlite_only
 async def test_migrate_adds_missing_columns_and_preserves_data():
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = str(Path(tmpdir) / "legacy.sqlite3")
@@ -446,6 +447,7 @@ async def test_migrate_is_a_no_op_when_columns_already_present(storage):
 # --- concurrency and the owner-uniqueness landmine -------------------------
 
 
+@pytest.mark.sqlite_only
 async def test_wal_mode_is_enabled(storage):
     """Reconcile reads while voice events write; WAL keeps them from
     blocking each other."""
@@ -616,17 +618,16 @@ async def test_telemetry_summary_includes_active_profiles_from_existing_config(s
 def _backdate_telemetry_day(storage, event_type: str, days_ago: int, count: int = 1) -> None:
     """Directly seed a daily-count row for a day other than today, so the
     7d/30d window math can be tested without waiting real days."""
-    import sqlite3
     from datetime import UTC, datetime, timedelta
 
     day = (datetime.now(UTC).date() - timedelta(days=days_ago)).isoformat()
-    connection = sqlite3.connect(storage.database_path)
+    connection = storage._connect()
     with connection:
         connection.execute(
             """
             insert into telemetry_daily_counts (day, event_type, count)
             values (?, ?, ?)
-            on conflict (day, event_type) do update set count = count + excluded.count
+            on conflict (day, event_type) do update set count = telemetry_daily_counts.count + excluded.count
             """,
             (day, event_type, count),
         )
