@@ -179,6 +179,11 @@ class LifecycleRecovery:
         except ApiDeferred as error:
             if cleanup:
                 await self.store.cleanup_result(row, error.retry_after)
+                logger.info(
+                    "temp_room cleanup_retry_scheduled guild=%s channel=%s delay_seconds=%s "
+                    "reason=api_or_runtime_deferred",
+                    row["guild_id"], row["channel_id"], max(1, error.retry_after),
+                )
             else:
                 await self.store.defer(row, error.retry_after)
         except AmbiguousMutation as error:
@@ -457,12 +462,28 @@ class LifecycleRecovery:
                 logger.info("recovery intent_attributed_from_audit intent=%s channel=%s", intent["id"], channel.id)
 
     async def run_cleanup(self, row):
+        # Observe cached emptiness without a REST call just for logging.
+        cached_guild = self.bot.get_guild(int(row["guild_id"]))
+        cached_channel = cached_guild.get_channel(int(row["channel_id"])) if cached_guild else None
+        empty_observed = isinstance(cached_channel, discord.VoiceChannel) and len(cached_channel.members) == 0
+        if empty_observed:
+            logger.info(
+                "temp_room cleanup_started guild=%s channel=%s source=%s",
+                row["guild_id"], row["channel_id"],
+                "reconcile" if row["leaver_id"] == "0" else "departure",
+            )
         tracked = await self.bot.storage.get_active_temp_channel(int(row["channel_id"]))
         if tracked is None:
             await self.store.cleanup_result(row)
             return
         if await self.store.protects(row["channel_id"]):
             await self.store.cleanup_result(row, 5)
+            if empty_observed:
+                logger.info(
+                    "temp_room cleanup_deferred guild=%s channel=%s "
+                    "reason=creation_in_progress retry_after_seconds=5",
+                    row["guild_id"], row["channel_id"],
+                )
             return
         guild = self.bot.get_guild(int(row["guild_id"]))
         if guild is None or getattr(guild, "unavailable", False):
@@ -490,3 +511,9 @@ class LifecycleRecovery:
             await self.store.cleanup_result(row)
         else:
             await self.store.cleanup_result(row, 60)
+            if empty_observed:
+                logger.info(
+                    "temp_room cleanup_retry_scheduled guild=%s channel=%s "
+                    "delay_seconds=60 reason=room_still_tracked",
+                    row["guild_id"], row["channel_id"],
+                )
