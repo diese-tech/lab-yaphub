@@ -125,7 +125,7 @@ class LifecycleRecovery:
 
     async def schedule_reconcile(self):
         for row in await self.bot.storage.list_active_temp_channels():
-            await self.store.cleanup(row["guild_id"], row["channel_id"])
+            await self.store.cleanup(row["guild_id"], row["channel_id"], wake_existing=False)
         await self.refresh_counts()
 
     def start(self):
@@ -158,6 +158,10 @@ class LifecycleRecovery:
         if not self.bot.is_ready():
             return False
         rows = await self.store.rows("pending_cleanup" if cleanup else "pending_joins")
+        if cleanup:
+            # Older occupied rooms become due again after 60 seconds.
+            # Serve longer-waiting work first so they cannot starve the tail.
+            rows.sort(key=lambda r: r["due"])
         if not cleanup:
             cleanup_guilds = {r["guild_id"] for r in await self.store.rows("pending_cleanup") if r["due"] <= time.time()}
             rows = [r for r in rows if self.join_turns.get(r["guild_id"], 0) < 3 or r["guild_id"] not in cleanup_guilds]

@@ -106,9 +106,13 @@ class RecoveryStore:
             return bool(changed)
         return await self.transaction(write)
 
-    async def cleanup(self, guild, channel, leaver=0):
+    async def cleanup(self, guild, channel, leaver=0, *, wake_existing=True):
+        # A fresh departure wakes work immediately. Periodic discovery must
+        # preserve retry deadlines or it continually jumps older work ahead
+        # of newly empty rooms (and shortens Discord's requested backoff).
+        conflict = "do update set due=0" if wake_existing else "do nothing"
         await self.transaction(lambda c: c.execute(
-            "insert into pending_cleanup values(?,?,?,0) on conflict(channel_id,leaver_id) do update set due=0",
+            "insert into pending_cleanup values(?,?,?,0) on conflict(channel_id,leaver_id) " + conflict,
             (str(channel), str(guild), str(leaver))))
 
     async def cleanup_result(self, row, delay=None):
