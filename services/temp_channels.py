@@ -44,6 +44,10 @@ async def delete_managed_channel(channel: discord.VoiceChannel, reason: str) -> 
 
     NotFound is caught before HTTPException on purpose -- it subclasses it.
     """
+    logger.info(
+        "temp_room delete_started guild=%s channel=%s members=%s reason=%r",
+        channel.guild.id, channel.id, len(channel.members), reason,
+    )
     try:
         await channel.delete(reason=reason)
         return True
@@ -249,8 +253,8 @@ async def _reconcile_row(bot, row, channel_id: int, *, skip_panel=False) -> bool
 
     if len(channel.members) == 0:
         if _is_too_young_to_reap(row):
-            logger.debug(
-                "temp_room reconcile_skip_young guild=%s channel=%s",
+            logger.info(
+                "temp_room cleanup_deferred guild=%s channel=%s reason=minimum_room_age",
                 guild.id,
                 channel_id,
             )

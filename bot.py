@@ -192,7 +192,10 @@ class YapHubBot(commands.Bot):
         channel: discord.VoiceChannel,
         leaver: discord.Member | None = None,
     ) -> None:
+        empty_observed = len(channel.members) == 0
         await self.lifecycle_recovery.store.cleanup(channel.guild.id, channel.id, getattr(leaver, "id", 0))
+        if empty_observed:
+            logger.info("temp_room cleanup_enqueued guild=%s channel=%s", channel.guild.id, channel.id)
 
 
 bot = YapHubBot()
@@ -368,6 +371,14 @@ async def on_voice_state_update(
     # a locked or hidden room. Only an actual channel change is a move.
     if before_channel is not None and before_channel == after_channel:
         return
+
+    # Log receipt before any storage await so queueing latency is visible.
+    if (before_channel is not None and before_channel.id in bot.active_temp_channel_ids
+            and len(before_channel.members) == 0):
+        logger.info(
+            "temp_room last_member_left guild=%s channel=%s remaining_members=0",
+            member.guild.id, before_channel.id,
+        )
 
     if before_channel is not None:
         await bot.lifecycle_recovery.cancel_departure(member, after_channel)

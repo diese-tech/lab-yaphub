@@ -43,6 +43,8 @@ YapHub persists guild configuration, profiles, active temporary-channel tracking
 
 One active owned temporary room is enforced per user per guild. On restart, reconciliation removes stale records and deletes empty orphaned managed rooms. A room record is retained when deletion cannot be proven successful so cleanup can be retried safely.
 
+Cleanup keeps the guild rotation and processes each guild's earliest-due work first. Real departure work takes priority over periodic reconciliation when their deadlines are equal. Periodic sweeps discover missing work without resetting an existing retry deadline. An unexpected cleanup error therefore waits the full 60-second retry delay; Discord-deferred work keeps its recorded delay. A fresh departure can still wake work immediately.
+
 ## Usage Telemetry
 
 YapHub stores durable, privacy-safe usage telemetry separately from `active_temp_channels`. Operational room state answers what Discord resources exist now; telemetry answers what YapHub has done over time. Historical telemetry therefore survives normal room cleanup and reconciliation.
@@ -262,6 +264,19 @@ A deployment marked SUCCESS is not acceptance: require gateway readiness and a
 complete create/move/panel/leave/cleanup flow in SAL and YSL with coordinated test
 users, followed by 24 hours of observation. See issue #31 and ROADMAP.md.
 ## Error snapshots in Railway
+
+### Empty-room cleanup timing
+
+Filter deployment logs by the exact channel ID. Use the application's timestamp inside each message; Railway's ingestion timestamps can batch several events together.
+
+- `temp_room last_member_left`: a human channel-change event arrived and the tracked room's cached member list was empty. This is emitted before storage awaits and measures gateway receipt, not the exact moment the user's client disconnected.
+- `temp_room cleanup_enqueued`: that empty-room cleanup was persisted. The gap from `last_member_left` includes departure handling and storage work.
+- `temp_room cleanup_started`: a worker picked up cleanup and observed an empty cached room. The gap from enqueue shows queue/worker waiting; `source` distinguishes departure work from periodic reconciliation.
+- `temp_room delete_started`: YapHub is about to call Discord's channel deletion method. The gap from worker pickup includes tracking/protection checks and channel resolution. Existing `api transmission`, `api attempt`, `gateway_deletion_confirmed`, and `cleanup_ok`/`reconcile_cleanup_ok` logs cover the REST attempt and completion.
+
+`cleanup_deferred` identifies creation protection or the minimum-room-age guard. `cleanup_retry_scheduled` records the actual retry delay after API/runtime deferral or an empty room remaining tracked. These events use guild/channel IDs and do not add member names, message contents, credentials, or extra Discord requests. Compare the latest matching departure and subsequent attempts; members can rejoin and leave again before deletion. Bot-member events remain excluded by the existing handler guard. These logs cannot measure the client-visible removal delay.
+
+### Diagnostic snapshots
 
 Search production logs for `diagnostic_snapshot`. Each entry is one JSON record
 with a schema version and unique `error_id`; Railway's log timestamp records when
