@@ -265,6 +265,19 @@ complete create/move/panel/leave/cleanup flow in SAL and YSL with coordinated te
 users, followed by 24 hours of observation. See issue #31 and ROADMAP.md.
 ## Error snapshots in Railway
 
+### Empty-room cleanup timing
+
+Filter deployment logs by the exact channel ID. Use the application's timestamp inside each message; Railway's ingestion timestamps can batch several events together.
+
+- `temp_room last_member_left`: a human channel-change event arrived and the tracked room's cached member list was empty. This is emitted before storage awaits and measures gateway receipt, not the exact moment the user's client disconnected.
+- `temp_room cleanup_enqueued`: that empty-room cleanup was persisted. The gap from `last_member_left` includes departure handling and storage work.
+- `temp_room cleanup_started`: a worker picked up cleanup and observed an empty cached room. The gap from enqueue shows queue/worker waiting; `source` distinguishes departure work from periodic reconciliation.
+- `temp_room delete_started`: YapHub is about to call Discord's channel deletion method. The gap from worker pickup includes tracking/protection checks and channel resolution. Existing `api transmission`, `api attempt`, `gateway_deletion_confirmed`, and `cleanup_ok`/`reconcile_cleanup_ok` logs cover the REST attempt and completion.
+
+`cleanup_deferred` identifies creation protection or the minimum-room-age guard. `cleanup_retry_scheduled` records the actual retry delay after API/runtime deferral or an empty room remaining tracked. These events use guild/channel IDs and do not add member names, message contents, credentials, or extra Discord requests. Compare the latest matching departure and subsequent attempts; members can rejoin and leave again before deletion. Bot-member events remain excluded by the existing handler guard. These logs cannot measure the client-visible removal delay.
+
+### Diagnostic snapshots
+
 Search production logs for `diagnostic_snapshot`. Each entry is one JSON record
 with a schema version and unique `error_id`; Railway's log timestamp records when
 the failure was observed. These are private operational logs, separate from public
