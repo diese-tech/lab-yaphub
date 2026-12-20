@@ -161,7 +161,8 @@ class LifecycleRecovery:
         if cleanup:
             # Older occupied rooms become due again after 60 seconds.
             # Serve longer-waiting work first so they cannot starve the tail.
-            rows.sort(key=lambda r: r["due"])
+            # For equal deadlines, a real departure precedes periodic work.
+            rows.sort(key=lambda r: (r["due"], r["leaver_id"] == "0"))
         if not cleanup:
             cleanup_guilds = {r["guild_id"] for r in await self.store.rows("pending_cleanup") if r["due"] <= time.time()}
             rows = [r for r in rows if self.join_turns.get(r["guild_id"], 0) < 3 or r["guild_id"] not in cleanup_guilds]
