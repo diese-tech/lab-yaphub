@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import os
 import sqlite3
 import time
 import uuid
@@ -20,12 +19,9 @@ from config import (
     TELEMETRY_EVENT_ROOM_CREATED,
 )
 
-logger = logging.getLogger("yaphub")
+from storage_backend import SqliteBackend
 
-# Storage calls run on asyncio.to_thread, so several can be in flight at once
-# and SQLite serialises writers. Without a busy timeout a concurrent writer
-# fails immediately with "database is locked" instead of waiting its turn.
-SQLITE_BUSY_TIMEOUT_SECONDS = 5.0
+logger = logging.getLogger("yaphub")
 
 
 def utc_now_iso() -> str:
@@ -55,27 +51,20 @@ def _log_shadow_reap(removed: sqlite3.Row, channel_id: int, via: str) -> None:
 
 
 class Storage:
-    """SQLite-backed storage.
+    """YapHub's persistence API.
 
-    Every public method is async and offloads the blocking sqlite3 call to a
+    Every public method is async and offloads the blocking database call to a
     worker thread via asyncio.to_thread, so DB I/O never stalls the bot's
-    event loop for other guilds.
+    event loop for other guilds. Connections and schema migrations come from
+    `backend` (see storage_backend.py); SQLite is the only backend today.
     """
 
-    def __init__(self, database_path: str) -> None:
+    def __init__(self, database_path: str, backend: SqliteBackend | None = None) -> None:
         self.database_path = database_path
+        self.backend = backend if backend is not None else SqliteBackend(database_path)
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(
-            self.database_path, timeout=SQLITE_BUSY_TIMEOUT_SECONDS
-        )
-        connection.row_factory = sqlite3.Row
-        # WAL lets the reconcile pass read while a voice event writes, instead
-        # of the two blocking each other. `with connection:` commits but does
-        # not close, so every caller wraps this in contextlib.closing.
-        connection.execute("pragma journal_mode = wal")
-        connection.execute("pragma foreign_keys = on")
-        return connection
+        return self.backend.connect()
 
     async def list_api_cooldowns(self):
         def read():
@@ -115,52 +104,8 @@ class Storage:
         return await asyncio.to_thread(copy)
 
     async def initialize(self) -> None:
-        await asyncio.to_thread(self._initialize)
-
-    def _initialize(self) -> None:
-        Path(os.path.dirname(self.database_path) or ".").mkdir(parents=True, exist_ok=True)
-        schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
-        with closing(self._connect()) as connection, connection:
-            connection.executescript(schema)
-            self._migrate(connection)
-
-    def _migrate(self, connection: sqlite3.Connection) -> None:
-        # schema.sql only creates tables if missing; databases created before a
-        # column existed need it added here.
-        columns = {
-            row["name"]
-            for row in connection.execute("pragma table_info(temp_vc_profiles)")
-        }
-        if "default_user_limit" not in columns:
-            connection.execute(
-                "alter table temp_vc_profiles add column default_user_limit integer"
-            )
-        if "temp_name_template" not in columns:
-            connection.execute(
-                "alter table temp_vc_profiles add column temp_name_template text"
-            )
-
-        active_columns = {
-            row["name"]
-            for row in connection.execute("pragma table_info(active_temp_channels)")
-        }
-        if "panel_message_id" not in active_columns:
-            connection.execute(
-                "alter table active_temp_channels add column panel_message_id text"
-            )
-        if "empty_since" not in active_columns:
-            connection.execute(
-                "alter table active_temp_channels add column empty_since real"
-            )
-
-        guild_config_columns = {
-            row["name"]
-            for row in connection.execute("pragma table_info(guild_configs)")
-        }
-        if "mod_log_channel_id" not in guild_config_columns:
-            connection.execute(
-                "alter table guild_configs add column mod_log_channel_id text"
-            )
+        """Create the database if needed and apply pending schema migrations."""
+        await asyncio.to_thread(self.backend.initialize)
 
     async def get_or_create_guild_config(self, guild_id: int) -> sqlite3.Row:
         return await asyncio.to_thread(self._get_or_create_guild_config, guild_id)

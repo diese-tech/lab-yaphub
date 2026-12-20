@@ -16,6 +16,9 @@ RECONCILE_MIN_ROOM_AGE_SECONDS = 60
 
 DATA_DIR = os.getenv("YAPHUB_DATA_DIR", "data")
 DATABASE_PATH = os.getenv("YAPHUB_DB_PATH", os.path.join(DATA_DIR, "yaphub.sqlite3"))
+# Storage backend (see storage_backend.py). "sqlite" is the only one today and
+# the default; "postgres" is planned (issue #44) and is refused until it exists.
+DB_BACKEND = os.getenv("YAPHUB_DB_BACKEND", "sqlite")
 
 # Telemetry event-type strings, stored in telemetry_daily_counts.event_type.
 # Defined here (not in storage.py or services/telemetry.py) so both can
