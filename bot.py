@@ -372,6 +372,10 @@ async def on_voice_state_update(
     if before_channel is not None:
         await bot.lifecycle_recovery.cancel_departure(member, after_channel)
 
+    # Shadow occupancy record (empty_since); observed and logged only.
+    await bot.lifecycle_recovery.note_occupancy(before_channel)
+    await bot.lifecycle_recovery.note_occupancy(after_channel)
+
     if before_channel is not None and before_channel.id in bot.active_temp_channel_ids:
         try:
             await bot.cleanup_temp_channel(before_channel, leaver=member)

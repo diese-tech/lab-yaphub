@@ -125,6 +125,10 @@ class Storage:
             connection.execute(
                 "alter table active_temp_channels add column panel_message_id text"
             )
+        if "empty_since" not in active_columns:
+            connection.execute(
+                "alter table active_temp_channels add column empty_since real"
+            )
 
         guild_config_columns = {
             row["name"]
@@ -600,6 +604,33 @@ class Storage:
                 """,
                 (utc_now_iso(), str(channel_id)),
             )
+
+    async def record_room_occupancy(self, observations: dict[int, bool], now: float) -> None:
+        """Record observed occupancy for tracked rooms in one transaction.
+
+        `observations` maps channel id to True when the room was seen empty.
+        An empty room keeps the time it was FIRST seen empty, so repeated
+        events and sweeps never reset how long it has been waiting. Any
+        occupied observation clears it. Rooms with no observation (unknown,
+        e.g. an unavailable guild) are left untouched.
+        """
+        if observations:
+            await asyncio.to_thread(self._record_room_occupancy, observations, now)
+
+    def _record_room_occupancy(self, observations: dict[int, bool], now: float) -> None:
+        with closing(self._connect()) as connection, connection:
+            for channel_id, empty in observations.items():
+                if empty:
+                    connection.execute(
+                        "update active_temp_channels set empty_since = coalesce(empty_since, ?) "
+                        "where channel_id = ?",
+                        (now, str(channel_id)),
+                    )
+                else:
+                    connection.execute(
+                        "update active_temp_channels set empty_since = null where channel_id = ?",
+                        (str(channel_id),),
+                    )
 
     async def set_panel_message_id(self, channel_id: int, message_id: int) -> None:
         await asyncio.to_thread(self._set_panel_message_id, channel_id, message_id)

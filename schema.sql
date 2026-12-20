@@ -33,7 +33,10 @@ create table if not exists active_temp_channels (
   owner_user_id text not null,
   panel_message_id text,
   created_at text not null,
-  last_seen_at text not null
+  last_seen_at text not null,
+  -- Unix time the room was first observed empty; null while occupied or
+  -- unknown. Shadow-only for now: written and logged, never used to delete.
+  empty_since real
 );
 
 create unique index if not exists idx_active_temp_channels_owner
