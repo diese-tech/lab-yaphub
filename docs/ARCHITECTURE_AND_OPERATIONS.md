@@ -43,6 +43,8 @@ YapHub persists guild configuration, profiles, active temporary-channel tracking
 
 One active owned temporary room is enforced per user per guild. On restart, reconciliation removes stale records and deletes empty orphaned managed rooms. A room record is retained when deletion cannot be proven successful so cleanup can be retried safely.
 
+Cleanup keeps the guild rotation and processes each guild's earliest-due work first. Real departure work takes priority over periodic reconciliation when their deadlines are equal. Periodic sweeps discover missing work without resetting an existing retry deadline. An unexpected cleanup error therefore waits the full 60-second retry delay; Discord-deferred work keeps its recorded delay. A fresh departure can still wake work immediately.
+
 ## Usage Telemetry
 
 YapHub stores durable, privacy-safe usage telemetry separately from `active_temp_channels`. Operational room state answers what Discord resources exist now; telemetry answers what YapHub has done over time. Historical telemetry therefore survives normal room cleanup and reconciliation.
