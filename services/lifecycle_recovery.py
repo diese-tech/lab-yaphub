@@ -429,7 +429,7 @@ class LifecycleRecovery:
             finally:
                 rest_precondition.reset(guard)
             try:
-                await self.store.attach(intent, channel.id)
+                await self.store.attach(intent, channel.id, member.display_name)
             except BaseException:
                 # Do not roll back an untracked channel through an uncertain
                 # path. The durable intent and audit reason retain attribution.
@@ -509,7 +509,8 @@ class LifecycleRecovery:
         if len(matches) == 1:
             channel = await _fetch_guild_channel(self.bot, guild, matches[0])
             if channel is not None:
-                await self.store.attach(intent, channel.id)
+                opener = guild.get_member(int(intent["user_id"]))
+                await self.store.attach(intent, channel.id, opener.display_name if opener else None)
                 self.bot.active_temp_channel_ids.add(channel.id)
                 logger.info("recovery intent_attributed_from_audit intent=%s channel=%s", intent["id"], channel.id)
 

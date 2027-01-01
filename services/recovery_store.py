@@ -6,7 +6,7 @@ import uuid
 from contextlib import closing
 
 from config import TELEMETRY_EVENT_ROOM_CREATED
-from storage import utc_now_iso
+from storage import log_room_opened, storable_name, utc_now_iso
 
 
 class RecoveryStore:
@@ -79,20 +79,26 @@ class RecoveryStore:
         await self.transaction(lambda c: c.execute("update creation_intents set phase=? where id=?",
                                                    (phase, identifier)))
 
-    async def attach(self, intent, channel_id):
+    async def attach(self, intent, channel_id, opener_name: str | None = None):
+        opener_name = storable_name(opener_name)
+
         def write(c):
             # Plain INSERT refuses to displace an existing owner's room.
             now = utc_now_iso()
             existing = c.execute("select * from active_temp_channels where channel_id=?", (str(channel_id),)).fetchone()
             if existing is None:
                 c.execute("insert into active_temp_channels "
-                          "(channel_id,guild_id,profile_id,owner_user_id,created_at,last_seen_at) values(?,?,?,?,?,?)",
-                          (str(channel_id), intent["guild_id"], intent["profile_id"], intent["user_id"], now, now))
+                          "(channel_id,guild_id,profile_id,owner_user_id,created_at,last_seen_at,"
+                          "opened_by_user_id,opened_by_name) values(?,?,?,?,?,?,?,?)",
+                          (str(channel_id), intent["guild_id"], intent["profile_id"], intent["user_id"], now, now,
+                           intent["user_id"], opener_name))
             elif (existing["guild_id"], existing["owner_user_id"]) != (intent["guild_id"], intent["user_id"]):
                 raise ValueError("Channel already belongs to another owner")
             c.execute("update creation_intents set channel_id=?,phase='created' where id=?",
                       (str(channel_id), intent["id"]))
-        await self.transaction(write)
+            return existing is None
+        if await self.transaction(write):
+            log_room_opened(intent["guild_id"], channel_id, intent["user_id"], opener_name)
 
     async def complete(self, intent, guild_key, user_key):
         def write(c):

@@ -7,6 +7,7 @@ from contextlib import closing
 
 import pytest
 
+from migrations import SQLITE_MIGRATIONS
 from scripts import migrate_sqlite_to_pg as mig
 from services.recovery_store import RecoveryStore
 from storage import Storage
@@ -25,7 +26,7 @@ async def _populated_backup(tmp_path):
     await storage.get_or_create_guild_config(1)
     await storage.set_mod_log_channel(1, 900)
     profile = await storage.create_profile(1, "SAL", 100, None, 7)
-    await storage.create_active_temp_channel(500, 1, profile["id"], 42)
+    await storage.create_active_temp_channel(500, 1, profile["id"], 42, "Sir_Scoobthy")
     await storage.set_panel_message_id(500, 999)
     await storage.record_room_occupancy({500: True}, 1797743012.123456)
     await storage.add_permit(500, 77)
@@ -105,7 +106,7 @@ def test_target_errors_never_echo_the_driver_message(tmp_path, monkeypatch):
     path = tmp_path / "s.sqlite3"
     with closing(sqlite3.connect(path)) as connection, connection:
         connection.execute("create table schema_migrations (version integer primary key, name text, applied_at text)")
-        connection.execute("insert into schema_migrations values (1, 'baseline', 't')")
+        connection.execute("insert into schema_migrations values (?, 'latest', 't')", (SQLITE_MIGRATIONS[-1].version,))
 
     class OperationalError(Exception):
         sqlstate = "28P01"
@@ -122,7 +123,7 @@ def test_missing_database_url_is_a_usage_error(tmp_path, monkeypatch):
     path = tmp_path / "s.sqlite3"
     with closing(sqlite3.connect(path)) as connection, connection:
         connection.execute("create table schema_migrations (version integer primary key, name text, applied_at text)")
-        connection.execute("insert into schema_migrations values (1, 'baseline', 't')")
+        connection.execute("insert into schema_migrations values (?, 'latest', 't')", (SQLITE_MIGRATIONS[-1].version,))
     monkeypatch.delenv("DATABASE_URL", raising=False)
     pytest.importorskip("psycopg")
     code, text = _run(["--source", str(path)])

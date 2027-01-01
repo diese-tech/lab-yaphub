@@ -571,6 +571,7 @@ async def _create_temp_room_locked(
             guild_id=guild.id,
             profile_id=str(profile["id"]),
             owner_user_id=member.id,
+            opener_name=member.display_name,
         )
     except Exception:
         # Broad on purpose: the channel already exists in Discord, so ANY

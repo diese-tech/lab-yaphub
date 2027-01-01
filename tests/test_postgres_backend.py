@@ -96,7 +96,7 @@ def pg_backend():
 
 @needs_postgres
 def test_fresh_postgres_database_is_created_and_stamped(pg_backend):
-    assert pg_backend.initialize() == [1]
+    assert pg_backend.initialize() == [m.version for m in POSTGRES_MIGRATIONS]
     assert pg_backend.initialize() == []
     connection = pg_backend.connect()
     try:
@@ -109,7 +109,13 @@ def test_fresh_postgres_database_is_created_and_stamped(pg_backend):
             "select column_name, data_type from information_schema.columns "
             "where table_schema = ? and table_name = 'pending_cleanup'", (pg_backend.schema,)).fetchall())
         assert types["due"] == "double precision"
-        assert [tuple(r) for r in connection.execute("select version, name from schema_migrations")] == [(1, "baseline")]
+        opener_columns = dict(connection.execute(
+            "select column_name, is_nullable from information_schema.columns where table_schema = ? "
+            "and table_name = 'active_temp_channels' and column_name like 'opened_by_%'",
+            (pg_backend.schema,)).fetchall())
+        assert opener_columns == {"opened_by_user_id": "YES", "opened_by_name": "YES"}
+        assert [tuple(r) for r in connection.execute(
+            "select version, name from schema_migrations order by version")] == [(1, "baseline"), (2, "room_opener")]
     finally:
         connection.close()
 
