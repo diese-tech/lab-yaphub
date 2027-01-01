@@ -274,7 +274,31 @@ Filter deployment logs by the exact channel ID. Use the application's timestamp 
 - `temp_room cleanup_started`: a worker picked up cleanup and observed an empty cached room. The gap from enqueue shows queue/worker waiting; `source` distinguishes departure work from periodic reconciliation.
 - `temp_room delete_started`: YapHub is about to call Discord's channel deletion method. The gap from worker pickup includes tracking/protection checks and channel resolution. Existing `api transmission`, `api attempt`, `gateway_deletion_confirmed`, and `cleanup_ok`/`reconcile_cleanup_ok` logs cover the REST attempt and completion.
 
-`cleanup_deferred` identifies creation protection or the minimum-room-age guard. `cleanup_retry_scheduled` records the actual retry delay after API/runtime deferral or an empty room remaining tracked. These events use guild/channel IDs and do not add member names, message contents, credentials, or extra Discord requests. Compare the latest matching departure and subsequent attempts; members can rejoin and leave again before deletion. Bot-member events remain excluded by the existing handler guard. These logs cannot measure the client-visible removal delay.
+`cleanup_deferred` identifies creation protection or the minimum-room-age guard. `cleanup_retry_scheduled` records the actual retry delay after API/runtime deferral or an empty room remaining tracked. These events use guild/channel IDs and contain no member names; only the paired open/close lines below do. None of them add message contents, credentials, or extra Discord requests. Compare the latest matching departure and subsequent attempts; members can rejoin and leave again before deletion. Bot-member events remain excluded by the existing handler guard. These logs cannot measure the client-visible removal delay.
+
+### Paired room open/close lines
+
+Each room logs one line when YapHub starts tracking it and one when its tracking record is removed:
+
+```text
+temp_room opened "Sir_Scoobthy" (1/2) user=42 guild=1 channel=500
+temp_room closed "Sir_Scoobthy" (2/2) user=42 guild=1 channel=500 open_for=3h05m via=departure
+```
+
+Search by `channel=<id>` to match a pair; names are not unique. The name is the opener's server display name captured at open. It is stored with the room, so both lines show the same name and user ID through renames, ownership transfers and restarts. The name is JSON-quoted so it cannot forge a log line.
+
+`via` says which path removed the record. Several paths can race after a deletion; only the one that actually removes the record logs the close:
+
+- `departure`: cleanup after the last member left.
+- `channel_delete`: Discord's gateway reported the channel deleted, by YapHub or by anyone else. It can arrive before `departure` is recorded, so it does not by itself mean a manual deletion.
+- `cleanup_queue`: the periodic cleanup pass deleted an empty room, including one whose member could not be moved in.
+- `not_found` / `not_voice_channel`: the tracked channel no longer exists, or is not a voice channel.
+
+`reconcile`, `replaced_missing`, `replaced_empty` and `create_rollback` exist only on the older direct create/reconcile path, which production no longer calls.
+
+A `(1/2)` without a `(2/2)` normally means the room is still open or its cleanup is stuck. Before concluding that, check for `storage displaced_active_room` (a record overwritten without a close line), a process stop or crash at the moment of closing, and whether the bot was removed from the server (its records are kept). A stop at the moment of opening can likewise lose the `(1/2)` of a room that later logs a named `(2/2)`. Rooms opened before this release have no `(1/2)` and close as `"unknown"` with `user=unknown`. A quoted `"unknown"` with a real user ID means the opener was not cached when recovery attached the room. Railway's log retention limits how far back pairs can be searched: an old room's `(1/2)` may have expired.
+
+These lines and the `active_temp_channels` table hold the opener's display name and Discord user ID. The lines are private operational logs; neither value is ever added to public stats or telemetry. The database row is deleted when the room closes, but log lines last until Railway's retention expires and database backups keep the rows they captured. Redact names and IDs before sharing logs.
 
 ### Diagnostic snapshots
 

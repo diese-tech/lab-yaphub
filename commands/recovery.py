@@ -48,7 +48,9 @@ class RecoveryGroup(app_commands.Group):
         self.bot.lifecycle_recovery.busy.add(intent["guild_id"])
         try:
             if channel:
-                await self.bot.lifecycle_recovery.store.attach(intent, channel.id)
+                opener = interaction.guild.get_member(int(intent["user_id"]))
+                await self.bot.lifecycle_recovery.store.attach(
+                    intent, channel.id, opener.display_name if opener else None)
                 self.bot.active_temp_channel_ids.add(channel.id)
             else:
                 await self.bot.lifecycle_recovery.store.phase(intent_id, "cancelled")

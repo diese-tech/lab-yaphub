@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import sqlite3
 import time
@@ -48,6 +49,47 @@ def _log_shadow_reap(removed: sqlite3.Row, channel_id: int, via: str) -> None:
             "occupancy shadow_reap guild=%s channel=%s empty_for=%.1f via=%s",
             removed["guild_id"], channel_id, time.time() - empty_since, via,
         )
+
+
+def storable_name(name: str | None) -> str | None:
+    """Replace what a database refuses to store (lone surrogates, NUL), so an
+    odd display name can never abort tracking a room that already exists."""
+    return None if name is None else name.encode("utf-8", "replace").decode().replace("\0", "?")
+
+
+def _format_name(name: str | None) -> str:
+    # JSON quoting, plus escapes for the line separators and text-direction
+    # controls it leaves raw: a display name cannot forge or reorder a log line.
+    # Zero-width joiners stay, because emoji are built from them.
+    quoted = json.dumps("unknown" if name is None else name, ensure_ascii=False)
+    return "".join(c if c.isprintable() or c == "\u200d" else f"\\u{ord(c):04x}" for c in quoted)
+
+
+def _format_open_for(created_at: str) -> str:
+    try:
+        elapsed = datetime.now(UTC) - datetime.fromisoformat(created_at)
+    except (TypeError, ValueError):
+        return "unknown"
+    minutes, seconds = divmod(max(0, int(elapsed.total_seconds())), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h{minutes:02d}m" if hours else f"{minutes}m{seconds:02d}s"
+
+
+def log_room_opened(guild_id: int | str, channel_id: int | str, user_id: int | str, name: str | None) -> None:
+    """First of a room's two log lines. Call after its record commits."""
+    logger.info(
+        "temp_room opened %s (1/2) user=%s guild=%s channel=%s",
+        _format_name(name), user_id, guild_id, channel_id,
+    )
+
+
+def _log_room_closed(removed: sqlite3.Row, channel_id: int, via: str) -> None:
+    """Second line: names the opener, even if ownership was transferred."""
+    logger.info(
+        "temp_room closed %s (2/2) user=%s guild=%s channel=%s open_for=%s via=%s",
+        _format_name(removed["opened_by_name"]), removed["opened_by_user_id"] or "unknown",
+        removed["guild_id"], channel_id, _format_open_for(removed["created_at"]), via,
+    )
 
 
 class Storage:
@@ -350,10 +392,13 @@ class Storage:
         guild_id: int,
         profile_id: str,
         owner_user_id: int,
+        opener_name: str | None = None,
     ) -> None:
+        opener_name = storable_name(opener_name)
         await asyncio.to_thread(
-            self._create_active_temp_channel, channel_id, guild_id, profile_id, owner_user_id
+            self._create_active_temp_channel, channel_id, guild_id, profile_id, owner_user_id, opener_name
         )
+        log_room_opened(guild_id, channel_id, owner_user_id, opener_name)
 
     def _create_active_temp_channel(
         self,
@@ -361,6 +406,7 @@ class Storage:
         guild_id: int,
         profile_id: str,
         owner_user_id: int,
+        opener_name: str | None,
     ) -> None:
         now = utc_now_iso()
         with closing(self._connect()) as connection, connection:
@@ -404,9 +450,11 @@ class Storage:
                     profile_id,
                     owner_user_id,
                     created_at,
-                    last_seen_at
+                    last_seen_at,
+                    opened_by_user_id,
+                    opened_by_name
                 )
-                values (?, ?, ?, ?, ?, ?)
+                values (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     str(channel_id),
@@ -415,6 +463,8 @@ class Storage:
                     str(owner_user_id),
                     now,
                     now,
+                    str(owner_user_id),
+                    opener_name,
                 ),
             )
 
@@ -487,9 +537,10 @@ class Storage:
         removed = await asyncio.to_thread(self._delete_active_temp_channel, channel_id)
         if removed is not None:
             _log_shadow_reap(removed, channel_id, via)
+            _log_room_closed(removed, channel_id, via)
 
     def _delete_active_temp_channel(self, channel_id: int) -> sqlite3.Row | None:
-        """Delete a room's records; return the removed row's shadow fields.
+        """Delete a room's records; return the removed row's logged fields.
 
         The read and the delete are one statement, so `empty_since` is the
         value at the actual deletion boundary, and a second delete of a row
@@ -498,7 +549,7 @@ class Storage:
         with closing(self._connect()) as connection, connection:
             removed = connection.execute(
                 "delete from active_temp_channels where channel_id = ? "
-                "returning guild_id, empty_since",
+                "returning guild_id, empty_since, created_at, opened_by_user_id, opened_by_name",
                 (str(channel_id),),
             ).fetchone()
             connection.execute(

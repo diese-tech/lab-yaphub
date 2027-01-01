@@ -74,8 +74,15 @@ def _baseline(connection: sqlite3.Connection) -> None:
             connection.execute(f"alter table {table} add column {column} {column_type}")
 
 
+def _add_room_opener(connection) -> None:
+    """Who opened each room, so its open and close logs show the same name."""
+    connection.execute("alter table active_temp_channels add column opened_by_user_id text")
+    connection.execute("alter table active_temp_channels add column opened_by_name text")
+
+
 SQLITE_MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "baseline", _baseline, transactional=False),
+    Migration(2, "room_opener", _add_room_opener),
 )
 
 
@@ -93,6 +100,7 @@ def _postgres_baseline(connection) -> None:
 
 POSTGRES_MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "baseline", _postgres_baseline),
+    Migration(2, "room_opener", _add_room_opener),
 )
 
 
